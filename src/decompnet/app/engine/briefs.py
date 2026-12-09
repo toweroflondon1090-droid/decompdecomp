@@ -33,6 +33,43 @@ VTABLE_HEADER_BYTES = 8  # before a C++ vtable's functions: an offset and the ty
 MAX_SHOWN_FIELDS = 32  # of a class, in a method's draft (get_class has them all)
 
 
+
+_DATA_DIRECTIVE_RE = re.compile(r"^\s*\.(?:byte|2byte|4byte|hword|word|ascii|asciz|incbin|space|fill|skip)\b")
+
+
+def _trim_trailing_rom_data(asm: str, max_data_lines: int = 32, max_chars: int = 120_000) -> str:
+    """Trim huge trailing ROM data dumps (e.g. unsplit .byte tables) from a function's assembly."""
+    if not asm or len(asm) <= max_chars:
+        return asm
+    out: list[str] = []
+    kept_chars = 0
+    data_run = 0
+    skipped_lines = 0
+    skipped_bytes = 0
+    for line in asm.splitlines():
+        if _DATA_DIRECTIVE_RE.match(line):
+            data_run += 1
+            if data_run > max_data_lines or kept_chars >= max_chars:
+                skipped_lines += 1
+                skipped_bytes += len(line) + 1
+                continue
+        else:
+            if skipped_lines:
+                out.append(f"@ [... truncated {skipped_lines} data lines ({skipped_bytes} bytes) ...]")
+                skipped_lines = 0
+                skipped_bytes = 0
+            data_run = 0
+        if kept_chars >= max_chars:
+            skipped_lines += 1
+            skipped_bytes += len(line) + 1
+            continue
+        out.append(line)
+        kept_chars += len(line) + 1
+    if skipped_lines:
+        out.append(f"@ [... truncated {skipped_lines} trailing data lines ({skipped_bytes} bytes) of ROM data ...]")
+    return "\n".join(out)
+
+
 class BriefMixin:
     def _layout_key(self, proj) -> tuple:
         """Which functions a game has and their sizes, summed up: a split or a cut changes it, a match doesn't. What a
@@ -88,8 +125,8 @@ class BriefMixin:
 
     def _asm_text(self, fn, proj) -> str:
         if not self.is_rom(proj):
-            return super()._asm_text(fn, proj)
-        return self.rename_tokens(proj, fn["asm"])
+            return _trim_trailing_rom_data(super()._asm_text(fn, proj))
+        return self.rename_tokens(proj, _trim_trailing_rom_data(_trim_trailing_rom_data(fn["asm"] or "")))
 
     def _header_index(self, project_id: int, ctx, for_m2c: bool = True) -> seeds.HeaderIndex:
         """The declarations of a header version, read once: as m2c reads them (C only), or all of them (the brief's,
@@ -117,7 +154,7 @@ class BriefMixin:
         own = compiler_for(self.cfg(proj), fn["vram"])
         target = seeds.m2c_target(own["toolchain"]) or ""
         ctx = ctx or self._context(proj["id"], fn["unit"])
-        roots = self._current_names(proj, seeds.asm_names(fn["asm"] or "") if names is None else names)
+        roots = self._current_names(proj, seeds.asm_names(_trim_trailing_rom_data(fn["asm"] or "")) if names is None else names)
         used = self._header_index(proj["id"], ctx).used(roots)
         context = "\n".join(d.text for d in used if not d.text.startswith("#"))
         key = hashlib.sha1(json.dumps([target, own["toolchain"], own.get("flags", []), sorted(roots), context])
@@ -137,7 +174,7 @@ class BriefMixin:
             row = self.store.one("SELECT seed, seed_key FROM functions WHERE id=?", fn["id"])
             if row is None or (row["seed"] is not None and row["seed_key"] == key):  # made meanwhile
                 return row["seed"] if row else None
-            data_asm = "\n".join(self._jtbl_asm(proj, fn)) if "jtbl_" in (fn["asm"] or "") else None
+            data_asm = "\n".join(self._jtbl_asm(proj, fn)) if "jtbl_" in (_trim_trailing_rom_data(fn["asm"] or "")) else None
             draft = seeds.generate_from_asm(self._asm_text(fn, proj), fn["name"], toolchain, context, data_asm)
             text = f"{DRAFT_NOTE}\n{draft}" if draft else ""
             with self.store.tx() as db:
@@ -158,7 +195,7 @@ class BriefMixin:
         for at in range(0, len(unread), STALE_BATCH):
             ids = unread[at:at + STALE_BATCH]
             for r in self.store.all(f"SELECT id, size, asm FROM functions WHERE id IN ({','.join('?' * len(ids))})", *ids):
-                names[r["id"]] = (r["size"], frozenset(seeds.asm_names(r["asm"] or "")))
+                names[r["id"]] = (r["size"], frozenset(seeds.asm_names(_trim_trailing_rom_data(r["asm"] or ""))))
         contexts: dict[str, object] = {}
         for unit in {r["unit"] for r in rows}:
             contexts[unit] = self._context(proj["id"], unit)
@@ -200,10 +237,10 @@ class BriefMixin:
         if not mine:
             raise NetworkError("pass the declarations to draft with in `context` (a struct, a prototype, an extern)")
         declared = set().union(*(d.names for d in mine))
-        roots = self._current_names(proj, seeds.asm_names(fn["asm"] or "")) | set().union(*(d.uses for d in mine))
+        roots = self._current_names(proj, seeds.asm_names(_trim_trailing_rom_data(fn["asm"] or ""))) | set().union(*(d.uses for d in mine))
         index = self._header_index(proj["id"], self._context(proj["id"], fn["unit"]))
         theirs = [d.text for d in index.used(roots) if not d.text.startswith("#") and not (d.names and d.names <= declared)]
-        data_asm = "\n".join(self._jtbl_asm(proj, fn)) if "jtbl_" in (fn["asm"] or "") else None
+        data_asm = "\n".join(self._jtbl_asm(proj, fn)) if "jtbl_" in (_trim_trailing_rom_data(fn["asm"] or "")) else None
         try:
             draft = seeds.generate_from_asm(self._asm_text(fn, proj), fn["name"], own["toolchain"],
                                             "\n".join(theirs + [d.text for d in mine]), data_asm, strict=True)
@@ -221,7 +258,7 @@ class BriefMixin:
         out = [".section .rodata"]
         read = self.reader(proj)
         syms = self.symbols(proj["id"])
-        for m in sorted(set(re.findall(r"jtbl_([0-9A-F]{8})", fn["asm"]))):
+        for m in sorted(set(re.findall(r"jtbl_([0-9A-F]{8})", _trim_trailing_rom_data(fn["asm"] or "")))):
             addr = int(m, 16)
             sym = syms.by_addr.get(addr)
             size = sym.size if sym and sym.size else 0
@@ -373,7 +410,7 @@ class BriefMixin:
             return []
         index = self._header_index(proj["id"], ctx, for_m2c=False)
         source = fn["matched_source"] or fn["best_source"] or fn["seed"] or ""
-        roots = self._current_names(proj, seeds.asm_names(fn["asm"] or "")) | set(re.findall(r"\b[A-Za-z_]\w*", source))
+        roots = self._current_names(proj, seeds.asm_names(_trim_trailing_rom_data(fn["asm"] or ""))) | set(re.findall(r"\b[A-Za-z_]\w*", source))
         near = index.reach(roots)
         kept, size = [], 0
         for i in near:

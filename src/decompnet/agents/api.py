@@ -46,7 +46,8 @@ LOCAL_CONTEXT = 16384  # what a local server runs when it doesn't say (they ofte
 REMOTE_CONTEXT = 128000
 CHARS_PER_TOKEN = 3  # code and assembly run about 3 characters a token
 TOKENS_PER_MESSAGE = 4  # what a message costs beyond its text
-TRIM_ABOVE, TRIM_TO = 300, 240  # characters: an old message longer than this is cut to this
+TRIM_ABOVE, TRIM_TO = 300, 240
+MAX_TOOL_RESULT_CHARS = 250_000  # characters: an old message longer than this is cut to this
 REASONING_SHOWN = 2000  # characters of a model's reasoning the feed shows
 ERROR_SHOWN = 300  # characters of an API error the helper's record keeps
 PAYMENT_REQUIRED = 402
@@ -188,6 +189,11 @@ class Api(Agent):
                     s.usage["tool_calls"] += 1
                     s.push("tool", f"{name}({args_brief(args)})")
                     result = tools.call(net, agent, s.slug, name, args)
+                    if isinstance(result, str) and len(result) > MAX_TOOL_RESULT_CHARS:
+                        result = (
+                            result[:MAX_TOOL_RESULT_CHARS]
+                            + f"\n[... truncated {len(result) - MAX_TOOL_RESULT_CHARS} chars of oversized tool output]"
+                        )
                     messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
                     finishing |= name in FINISHING
                 # Done with what it held (in a room the host holds the claim: nothing here says when): what led up
@@ -409,7 +415,7 @@ def _tokens(obj) -> int:
 def _too_long(r) -> bool:
     """The server refused the request because it doesn't fit the model's context."""
     return r.status_code in TOO_LONG_STATUSES and bool(re.search(
-        r"context|too long|exceed|maximum.*tokens|n_ctx|prompt is too|reduce the length", r.text[:TOO_LONG_READ], re.I))
+        r"context|too long|too large|request_too_large|exceed|maximum.*tokens|n_ctx|prompt is too|reduce the length", r.text[:TOO_LONG_READ], re.I))
 
 
 def fit(messages: list[dict], budget: int, keep: int = 2) -> int:
@@ -428,6 +434,17 @@ def fit(messages: list[dict], budget: int, keep: int = 2) -> int:
                 before = _tokens(m)
                 m["content"] = text[:TRIM_TO] + "\n[... trimmed to save context: call the tool again if you need this]"
                 total -= before - _tokens(m)
+    if total > budget:
+        for m in messages[max(2, keep):]:
+            if total <= budget:
+                break
+            text = m.get("content")
+            if m.get("role") == "tool" and isinstance(text, str):
+                max_len = max(TRIM_TO, (budget - (total - _tokens(m)) - TOKENS_PER_MESSAGE) * CHARS_PER_TOKEN)
+                if len(text) > max_len:
+                    before = _tokens(m)
+                    m["content"] = text[:max_len] + "\n[... truncated to fit model context budget]"
+                    total -= before - _tokens(m)
     return total
 
 
