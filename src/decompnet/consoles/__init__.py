@@ -100,6 +100,7 @@ class Console:
     demo = ""  # its homemade demo game: a folder in projects/ whose build.py makes it (tests/test_consoles.py)
     demo_tools: tuple[str, ...] = ()  # what building and importing the demo needs: toolchains, or programs on PATH
     own_features: frozenset[str] = frozenset()  # EXPORT, REBUILD_CHECK
+    verifies_semantics = False  # ROM mode: differential semantic verification (verify_semantics tool)
     # PROJECT mode: its import recognises code that isn't the game's own (library code, an SDK, the C runtime) and
     # sets it aside, so the import asks what the project covers and create_project takes `scope` (forks/project.py)
     sets_aside = False
@@ -264,6 +265,13 @@ class Console:
         from ..rom import match
 
         return match.link(obj, name, target, symbols, read)
+
+    def verify_semantics(self, obj: bytes, name: str, target, symbols, rom: bytes, source: str, *,
+                         num_trials: int = 256) -> str:
+        """ROM mode: differentially fuzz a compiled candidate against the original ROM."""
+        from ..network import NetworkError
+
+        raise NetworkError(f"{self.name or 'this console'} can't verify semantics yet")
 
     def function_asm(self, fn) -> str:
         """ROM mode: a function's assembly, as the project stores and shows it."""

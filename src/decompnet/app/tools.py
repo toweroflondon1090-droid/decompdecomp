@@ -88,6 +88,30 @@ The brief says when a function is handed a struct: guess_struct(function, "arg0"
 WORK_BOUNDARY = """\
 The function runs on past its end into padding, linker leftovers or data? report_boundary(...) where it really
 ends, then work on as it is."""
+WORK_SEMANTICS = """\
+Stuck on a non-trivial function (many diffs or unclear logic)? verify_semantics(function, source) fuzzes your compiled
+C against the original ROM (0 divergences = logic is equivalent, adjust only agbcc syntax/declaration order;
+divergence = fix the logic bug at the shown inputs first)."""
+WORK_LOW_TIER_SEMANTICS = """\
+Structured micro-step loop for tricky functions:
+1. First match the logic: make small, single-purpose edits (control flow, conditions, pointer offsets, signedness)
+   and check with verify_semantics(function, source) until it reports 0 divergences (no compile-limit penalty).
+2. Once verify_semantics reports SEMANTICALLY EQUIVALENT, freeze your control flow and arithmetic, and iterate
+   with compile_and_diff (variable declaration order, casts, temp reuse) to close the remaining agbcc diff."""
+
+_LOW_TIER_RE = re.compile(
+    r"(?:^|[:/_-])(low|mini|nano|flash|haiku|small|lite|[3-9]b|[12]\db|3[0-5]b)(?:$|[:/_-])"
+)
+
+
+def is_low_tier_model(model: str, options: dict | None = None) -> bool:
+    """Whether an agent session runs on a small/low-tier model that benefits from structured micro-steps."""
+    m = (model or "").strip().lower()
+    if ":high" in m:
+        return False
+    if m == "auto:low" or m.endswith(":low") or _LOW_TIER_RE.search(m):
+        return True
+    return (options or {}).get("preset") in ("ollama", "lmstudio", "llamacpp")
 
 # A helper started on "make matched code readable" (options task=readable), in any project (app/readable.py);
 # {names}: step 3, as the project's mode has it (READABLE_ROM, READABLE_FORK)
@@ -315,6 +339,8 @@ HANDLERS: dict[str, Callable[..., str]] = {
         _claim(net, agent, slug, function, strategy, count),
     "get_function": lambda net, agent, slug, function: net.get_function(function, slug, agent),
     "compile_and_diff": lambda net, agent, slug, function, source: _compile(net, agent, slug, function, source),
+    "verify_semantics": lambda net, agent, slug, function, source, trials=256:
+        net.verify_semantics(agent, function, source, slug, trials),
     "last_diff": lambda net, agent, slug, function, context=2: net.last_diff(agent, function, slug, context),
     "release_function": lambda net, agent, slug, function, notes, needs="", not_c=False:
         net.release_function(agent, function, notes, slug, needs or "", bool(not_c)),
@@ -361,11 +387,12 @@ HANDLERS: dict[str, Callable[..., str]] = {
         net.forks.propose_join(agent, _fork(net, slug, "join_functions"), function, with_function, reason),
 }
 
-READ_ONLY = frozenset({"project_info", "get_function", "last_diff", "get_context", "read_data", "get_class",
-                       "guess_struct", "compiler_map", "list_functions", "search_flags", "search_notes",
-                       "find_similar", "guide", "read_file", "search_code", "file_status", "standins_for"})
+READ_ONLY = frozenset({"project_info", "get_function", "verify_semantics", "last_diff", "get_context",
+                       "read_data", "get_class", "guess_struct", "compiler_map", "list_functions", "search_flags",
+                       "search_notes", "find_similar", "guide", "read_file", "search_code", "file_status",
+                       "standins_for"})
 
-ROM_ONLY = {"get_context", "edit_context", "split_function", "redraft", "search_flags"}
+ROM_ONLY = {"get_context", "edit_context", "split_function", "redraft", "search_flags", "verify_semantics"}
 FORK_ONLY = {"read_file", "search_code", "edit_file", "file_status", "split_file", "join_functions", "tidy_done",
              "standins_for"}
 LTCG_ONLY = {"standins_for"}  # only projects of games built with link-time code generation have harness/ files
@@ -390,6 +417,8 @@ def _supports(console, name: str, fork: bool) -> bool:
         return console.reads_structs
     if name == "compiler_map":
         return console.file_compilers if fork else arch.COMPILER_MAP in console.features
+    if name == "verify_semantics":
+        return (not fork) and console.verifies_semantics
     return True
 
 
@@ -441,7 +470,8 @@ def _unoffered(net: RomNetwork, slug: str, name: str) -> str:
     subject = "its console"
     why = {"join_functions": "can't join functions yet", "report_boundary": "can't report function ends yet",
            "get_class": "can't read C++ classes yet", "guess_struct": "can't read struct layouts yet",
-           "compiler_map": "can't read a compiler map yet"}.get(name)
+           "compiler_map": "can't read a compiler map yet",
+           "verify_semantics": "can't verify semantics yet"}.get(name)
     if name == "join_functions" and not net.fork_slug(slug):
         subject, why = "the ROM engine", "can't join functions yet"  # ROM joins are the engine's (#192), not a console's
     return (f"{name} isn't offered in {where}: " + (f"{subject} {why}" if why else "use the tools you were given")
@@ -478,7 +508,7 @@ def call(net: RomNetwork, agent: Agent, slug: str, name: str, args: dict) -> str
 ALWAYS_LOAD = agents.TOOL_META
 
 
-HEAVY_TOOLS = frozenset({"compile_and_diff", "search_code", "search_flags", "try_compiler",
+HEAVY_TOOLS = frozenset({"compile_and_diff", "verify_semantics", "search_code", "search_flags", "try_compiler",
                          "edit_file", "split_file", "join_functions"})
 
 
@@ -546,6 +576,14 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]])
         """Every differing row of your last compile_and_diff of `function`, where its result was cut ("more rows
         not shown"). Costs no compile and counts for nothing. `context`: equal rows shown around each difference."""
         return await run(ctx, "last_diff", function=function, context=context)
+
+    @mcp.tool(meta=ALWAYS_LOAD)
+    async def verify_semantics(ctx: Context, function: str, source: str, trials: int = 256) -> str:
+        """Differentially fuzz your compiled C for `function` against the original ROM inside an isolated sandbox.
+
+        Checks return values, external call traces, BIOS SWIs, and memory writes across randomized inputs without
+        consuming a compile-limit try. Use this when stuck on logic vs compiler codegen differences."""
+        return await run(ctx, "verify_semantics", function=function, source=source, trials=trials)
 
     @mcp.tool(meta=ALWAYS_LOAD)
     async def release_function(ctx: Context, function: str, notes: str, needs: str = "", not_c: bool = False) -> str:

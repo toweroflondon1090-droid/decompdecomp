@@ -472,6 +472,10 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
                              "One claim gets at most twice the function's move-on number of compiles without a better "
                              "score (in a row or not); then it takes no more: release_function.",
                              s(function=st("function name, or several: a, b, c", True), source=st("C source", True))),
+        "verify_semantics": ("Compile C and differentially fuzz it against the original ROM in an isolated GBA "
+                             "sandbox (return value, call/SWI trace, and memory writes). Costs no claim compile.",
+                             s(function=st("function name", True), source=st("C source", True),
+                               trials=it("randomized trials to run (default 256)"))),
         "last_diff": ("Every differing row of your last compile_and_diff of a function (its result cuts long diffs). "
                       "Costs no compile.", s(function=st("function", True), context=it("equal rows around each difference"))),
         "release_function": ("Give up a function with notes for the next agent, once compile_and_diff says to move "

@@ -1170,7 +1170,7 @@ class Network:
             self.remember_compile(key, agent, fn, text, None)
             # it counts against the move-on number and the claim's compile limit, so it says where it stands too
             # (#286); repeat_of adds it to the remembered text the same way
-            return {"text": text + self.stall_note(fn["id"], agent.id), "score": None, "matched": False}
+            return {"text": text + self.stall_note(fn["id"], agent.id), "score": None, "percent": None, "matched": False}
 
         cand, verdict, problems = self._evaluate(fn, proj, result.obj)
         if cand is None:
@@ -1178,7 +1178,7 @@ class Network:
             text = (f"❌ Compiled, but the object has no function named `{fn['name']}`. "
                     f"Define it with exactly that name (non-static).")
             self.remember_compile(key, agent, fn, text, None)
-            return {"text": text + self.stall_note(fn["id"], agent.id), "score": None, "matched": False}
+            return {"text": text + self.stall_note(fn["id"], agent.id), "score": None, "percent": None, "matched": False}
         d = scoring.diff(self._target_obj(fn, proj), cand)
         if verdict is not None:
             d = scoring.DiffResult(0 if verdict else max(1, d.score), d.max_score, d.rows, verdict)
@@ -1194,7 +1194,7 @@ class Network:
             return {"text": f"✅ MATCH! {fn['name']} is byte-identical to the target ({fn['n_insns']} instructions). "
                             f"Credited to {agent.name}; your claim is released. Call claim_function for the next one."
                             f"{self.dependents_note(fn['id'])}",
-                    "score": 0, "matched": True}
+                    "score": 0, "percent": 100.0, "matched": True}
         else:
             best = self.store.one("SELECT best_score FROM functions WHERE id=?", fn["id"])["best_score"]
             head = (f"score {d.score} ({scoring.percent_text(d.percent)} match) — best so far {best}. "
@@ -1211,7 +1211,7 @@ class Network:
         if not scratch:
             self.remember_compile(key, agent, fn, text, d.score)
             text += self.same_score_note(fn["id"], agent.id, d.score, source)
-        return {"text": text + self.stall_note(fn["id"], agent.id), "score": d.score, "matched": False}
+        return {"text": text + self.stall_note(fn["id"], agent.id), "score": d.score, "percent": d.percent, "matched": False}
 
     @staticmethod
     def _what_changed(d: scoring.DiffResult, last: int | None) -> str:

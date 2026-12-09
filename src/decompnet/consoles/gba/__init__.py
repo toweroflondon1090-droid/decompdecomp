@@ -52,6 +52,7 @@ class GameBoyAdvance(Console):
     demo = "demo-gba"
     demo_tools = ("agbcc", "arm-gnu", "luvdis")
     own_features = frozenset({EXPORT})
+    verifies_semantics = True
     as_flags = ("-mcpu=arm7tdmi",)
     image_ext = ".gba"
     asm_preamble = '.syntax unified\n.text\n'
@@ -150,6 +151,12 @@ class GameBoyAdvance(Console):
         from ...arch import arm
 
         return arm.link(obj, name, target, symbols, read)
+
+    def verify_semantics(self, obj: bytes, name: str, target, symbols, rom: bytes, source: str, *,
+                         num_trials: int = 256) -> str:
+        from . import verify
+
+        return verify.verify_elf_candidate(obj, name, target, symbols, rom, source, num_trials=num_trials)
 
     def export_project(self, net, slug: str, out: Path, log=print) -> dict:
         from .export import export_gba

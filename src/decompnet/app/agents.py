@@ -1273,6 +1273,9 @@ class Manager:
                                            ("guess_struct", tools.WORK_STRUCTS),
                                            ("report_boundary", tools.WORK_BOUNDARY))
                  if tool in offered and (tool != "join_functions" or "join_functions" not in text)]
+        if "verify_semantics" in offered:
+            extra.append(tools.WORK_LOW_TIER_SEMANTICS if tools.is_low_tier_model(s.model, s.options)
+                         else tools.WORK_SEMANTICS)
         if extra:
             text = text.replace("\nWrite plausible original code", "\n" + "\n\n".join(extra)
                                 + "\n\nWrite plausible original code", 1)

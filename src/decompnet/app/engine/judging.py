@@ -163,6 +163,8 @@ class JudgeMixin:
         link = self._link(project)
         before = self._function(function, project)["best_score"] if link else None
         res = super().attempt(agent, function, source, project)
+        if not res["matched"] and res["score"] is not None and agent.name not in MACHINE_AGENTS:
+            self._maybe_add_semantics_hint(agent, function, project, res)
         if link is None or res["score"] is None:
             return res
         name = self._function(function, project)["name"]
@@ -393,6 +395,48 @@ class JudgeMixin:
             return False, None, "the function isn't in what it compiled to"
         d = scoring.diff(self._target_obj(fn, proj), cand)
         return (verdict if verdict is not None else d.bytes_match), d, ""
+
+    def _maybe_add_semantics_hint(self, agent: Agent, function: str, project: str | None, res: dict) -> None:
+        pct = res.get("percent")
+        if pct is None or not (50.0 <= pct <= 95.0):
+            return
+        fn = self._function(function, project)
+        if fn["status"] != "open":
+            return
+        proj = self.store.one("SELECT * FROM projects WHERE id=?", fn["project_id"])
+        if proj is None or not self.is_rom(proj) or not self.console(proj).verifies_semantics:
+            return
+        st = self.stall_status(fn["id"], agent.id)
+        if st["no_better"] < 2:
+            return
+        from ..tool_policy import visible
+        if "verify_semantics" not in visible(self, proj["slug"], ["verify_semantics"], agent):
+            return
+        res["text"] += (
+            f"\n💡 Stalled at {pct:.1f}% match? Call verify_semantics(function=\"{fn['name']}\", source=...) to check "
+            "whether your C logic matches the original ROM (0 divergences = fix only agbcc codegen/syntax; "
+            "divergence = fix the logic bug first)."
+        )
+
+    def verify_semantics(self, agent: Agent, function: str, source: str, project: str | None = None,
+                         trials: int = 256) -> str:
+        """Compile `source` without consuming a claim compile and fuzz it against the original ROM."""
+        fn = self._function(function, project)
+        proj = self.store.one("SELECT * FROM projects WHERE id=?", fn["project_id"])
+        if not self.is_rom(proj):
+            raise NetworkError("verify_semantics is only supported in ROM projects")
+        console = self.console(proj)
+        if not console.verifies_semantics:
+            raise NetworkError(f"{console.name or 'this console'} can't verify semantics yet")
+        ctx = self._context(proj["id"], fn["unit"])
+        result = self._compile(proj, ctx["header"], source, fn)
+        if not result.ok:
+            return f"❌ COMPILE ERROR (context v{ctx['version']})\n{result.log.strip()}"
+        rom, _ = self._rom(proj)
+        target = self._rom_target(fn)
+        symbols = self.symbols(proj["id"])
+        n_trials = max(16, min(int(trials or 256), 1000))
+        return console.verify_semantics(result.obj, fn["name"], target, symbols, rom, source, num_trials=n_trials)
 
     def _source_of(self, fn) -> str | None:
         """A function's best C, else its latest attempt."""
