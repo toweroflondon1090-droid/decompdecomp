@@ -11,6 +11,9 @@ import threading
 import time
 from types import SimpleNamespace
 
+if sys.platform != "win32":
+    import resource
+
 import httpx
 import pytest
 import uvicorn
@@ -136,7 +139,12 @@ def test_server_survives_a_burst_of_client_resets():
                 time.sleep(0.05)
             assert server.started and thread.is_alive()
 
-            _reset_burst(address)
+            per_thread = BURST_PER_THREAD
+            if sys.platform != "win32":
+                soft_nofile = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+                if 0 < soft_nofile < 2048:
+                    per_thread = min(BURST_PER_THREAD, max(25, (soft_nofile - 256) // (BURST_THREADS * 2)))
+            _reset_burst(address, per_thread=per_thread)
             assert thread.is_alive() and not errors
 
             with httpx.Client(timeout=5, trust_env=False) as client:

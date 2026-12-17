@@ -1110,10 +1110,23 @@ def test_fit_keeps_the_task_and_the_latest_exchange():
     for k in range(6):
         msgs += [{"role": "assistant", "content": f"thinking {k} " * 50},
                  {"role": "tool", "tool_call_id": str(k), "content": f"assembly {k} " * 400}]
-    api.fit(msgs, 3000)
+    api.fit(msgs, 4000)
     assert msgs[0]["content"] == "rules " * 100 and msgs[1]["content"] == "task " * 100
     assert msgs[-1]["content"] == "assembly 5 " * 400  # the latest result, whole
     assert "trimmed" in msgs[3]["content"]
+
+
+def test_fit_caps_oversized_latest_tool_to_budget():
+    msgs = [{"role": "system", "content": "rules " * 100}, {"role": "user", "content": "task " * 100}]
+    for k in range(6):
+        msgs += [{"role": "assistant", "content": f"thinking {k} " * 50},
+                 {"role": "tool", "tool_call_id": str(k), "content": f"assembly {k} " * 400}]
+    total = api.fit(msgs, 3000)
+    assert total <= 3100
+    assert msgs[0]["content"] == "rules " * 100 and msgs[1]["content"] == "task " * 100
+    assert "truncated" in msgs[3]["content"]
+    assert "truncated to fit model context budget" in msgs[-1]["content"]
+    assert len(msgs[-1]["content"]) < len("assembly 5 " * 400)
 
 
 def test_settings_saved_from_many_threads_stay_whole(tmp_path):
