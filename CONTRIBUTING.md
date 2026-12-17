@@ -242,7 +242,8 @@ Example: PC has Visual C++ 6.0 to 2010, and you want Visual C++ 2012 (11.0).
 4. **The console lists it**: `consoles/pc/__init__.py`, `MSVC_VERSIONS`. A ROM console's compilers are its
    `compilers` tuple: `Compiler(id, name, built, guess)` (see `consoles/ps2/__init__.py`).
 5. **Which game used it.** PC reads the program's Rich header: `RICH_COMPILERS` in `consoles/pc/scratch.py`
-   already knows every Visual C++ version's product ids, and `RELEASES` the builds of its updates. `RICH_BUILDS`
+   already knows every Visual C++ version's product ids, and `RELEASES` the builds of its updates (`RELEASES` and
+   `VISUAL_STUDIO` are in `kits/visualcpp.py`, which names a copy of the user's own by them too). `RICH_BUILDS`
    gives each compiler of the packs by the build its `cl.exe` says: once 11.0's is there, a game built with that
    build builds with it (another build of 11.0 with the closest), and `Build.cannot_match` stops saying it can't
    match. A PS2 program's `.comment` note says its GCC: `_GCC` in `consoles/ps2/elf.py`, and the
@@ -408,6 +409,9 @@ An agent is one of two sorts:
 - A change to a console or a feature says which of the app's features you ran on it and how (AGENTS.md, "Check
   every feature on the console you touch"); reviewers check the same list.
 - Keep each one to one change, and say in the description what it fixes or adds, and how you tested it.
+- The description follows `.github/pull_request_template.md`. GitHub fills it in when you open a pull request on
+  the website; `gh pr create --body` or `--body-file` sends your text as it is, so write the template's sections
+  yourself.
 - Commit messages describe what users get, in one sentence, with a body explaining why.
 - Don't bump the version. Releases are made separately.
 - Pull requests written with an AI agent are fine (AGENTS.md is there for it). Read the diff yourself, and make sure

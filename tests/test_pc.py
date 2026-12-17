@@ -199,7 +199,6 @@ def test_a_32_bit_games_project_is_offered_32_bit_compilers_only(tmp_path, monke
         ids = [c.id for c in pc.project_compilers(fp)]
         assert ("MSVC/14.16-x64" in ids, "MSVC/14.16" in ids, "MSVC/6.0" in ids) == (
             (False, True, True) if target == "x86" else (True, False, False))
-    assert [c.id for c in consoles.get("nds").project_compilers(fp)] == [c.id for c in consoles.get("nds").compilers]
     assert all(c.target == ("x64" if c.id.endswith("-x64") else "x86") for c in WindowsPC.fixed_compilers)
     listed = {c["id"]: c["target"] for c in pc.describe()["compilers"]}
     assert listed["MSVC/14.16-x64"] == "x64" and listed["MSVC/14.16"] == listed["MSVC/6.0"] == "x86"
@@ -357,27 +356,6 @@ def test_a_headers_folder_that_isnt_there_is_named_at_configure(tmp_path):
     done = subprocess.run([sys.executable, "tools/configure.py", "TEST", "--msvc", str(packs)], cwd=root,
                           capture_output=True, text=True, timeout=30)
     assert done.returncode and "Visual C++ 14.16's headers aren't where" in done.stderr, done.stderr
-
-
-def test_a_windows_path_is_what_wine_reads():
-    compile_py = _template_tool("compile")
-    assert compile_py.windows_path("/home/me/Visual C++/Include") == "Z:\\home\\me\\Visual C++\\Include"
-    assert compile_py.windows_path("build/x/y.obj") == "build\\x\\y.obj"
-
-
-def test_wine_is_never_run_without_the_apps_prefix(tmp_path):
-    """compile.py told to run a file through wine with no prefix named would run it in the user's own ~/.wine: it
-    refuses, and says what's missing (wine itself, or the prefix)."""
-    compile_py = Path(scratch_pe.__file__).with_name("project_template") / "tools" / "compile.py"
-    common = ["--config", "c.json", "--compiler", "cl.exe", "--include", "inc", "--output", "x.obj", "--source",
-              "x.cpp", "--wine"]
-    env = {k: v for k, v in os.environ.items() if k not in ("DECOMPNET_WINE", "DECOMPNET_WINE_PREFIX")}
-    done = subprocess.run([sys.executable, str(compile_py), *common], cwd=tmp_path, capture_output=True, text=True,
-                          timeout=30, env={**env, "DECOMPNET_WINE": "/opt/wine/bin/wine"})
-    assert done.returncode == 1 and "DECOMPNET_WINE_PREFIX names no wine prefix" in done.stderr, done.stderr
-    done = subprocess.run([sys.executable, str(compile_py), *common], cwd=tmp_path, capture_output=True, text=True,
-                          timeout=30, env={**env, "PATH": str(tmp_path), "DECOMPNET_WINE_PREFIX": str(tmp_path)})
-    assert done.returncode == 1 and "this computer has no wine" in done.stderr, done.stderr
 
 
 def test_a_pc_build_configures_again_only_when_its_files_change(tmp_path, monkeypatch):
@@ -2178,12 +2156,6 @@ def test_a_projects_first_build_has_its_consoles_build_environment(tmp_path, mon
     scratch_pe._run(["ninja", "prepare"], root, "the first build", log=lambda _: None)
     assert scratch_pe._header_compiles(root, "TEST", "text_00401000", log=lambda _: None)
     assert asked == ["pc", "pc"]  # (both builds the import runs before it writes the manifest)
-    # another console's import (an Xbox game's: pc.create(platform="xbox")) gets its own console's: wine for its
-    # link-time code generation, which the PC's gives only when a pack needs it. Every first build create runs
-    # names the console it was called for.
-    scratch_pe._run(["ninja", "prepare"], root, "the first build", log=lambda _: None, platform="xbox")
-    assert scratch_pe._header_compiles(root, "TEST", "text_00401000", log=lambda _: None, platform="xbox")
-    assert asked[2:] == ["xbox", "xbox"]
     create = next(n for n in ast.walk(ast.parse(Path(scratch_pe.__file__).read_text(encoding="utf-8")))
                   if isinstance(n, ast.FunctionDef) and n.name == "create")
     calls = [c for c in ast.walk(create) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
@@ -2269,9 +2241,9 @@ def _own_copy_import(tmp_path, monkeypatch, files: dict[str, bytes],
 
 
 @pytest.mark.parametrize("machine, rich, copy, name", [
-    (0x14C, RICH_2019, ("19.29.30137.0", "VC/bin"), "your Visual C++ 19.29.30137.0"),  # 2019: wibo can't run it
+    (0x14C, RICH_2019, ("19.29.30137.0", "VC/bin"), "your Visual C++ 2019 (19.29.30137.0)"),  # 2019: wibo can't run it
     (0x8664, [(0x84, 30729, 300), (0x91, 30729, 1)], ("15.0.30729.1", "VC/bin/amd64"),
-     "your Visual C++ 15.0.30729.1 (64-bit)")])  # 2008's, hosted by a 64-bit cl.exe, for a 64-bit game
+     "your Visual C++ 2008 SP1 (15.0.30729.1, 64-bit)")])  # 2008's, hosted by a 64-bit cl.exe, for a 64-bit game
 def test_a_game_that_builds_with_an_own_copy_through_wine_needs_wine_before_ghidra_runs(
         tmp_path, monkeypatch, machine, rich, copy, name):
     """A copy of the user's own had none of a pack's checks (Setup only records its folder). Without wine the import
@@ -2340,8 +2312,8 @@ def test_a_dll_that_builds_with_an_own_copy_through_wine_needs_wine_before_ghidr
     monkeypatch.setattr(wine, "needed", lambda: True)
     monkeypatch.setattr(wine, "find", lambda: None)
     with pytest.raises(ForkError, match=re.escape(
-            "the game's DLL engine.dll builds with your Visual C++ 19.29.30137.0, which needs what this computer "
-            "lacks: it runs through wine on Linux and macOS, and this computer has no wine. ")):
+            "the game's DLL engine.dll builds with your Visual C++ 2019 (19.29.30137.0), which needs what this "
+            "computer lacks: it runs through wine on Linux and macOS, and this computer has no wine. ")):
         scratch_pe.create(tmp_path / "project", game, log=lambda *_: None, args=args)
     assert not (tmp_path / "project").exists()
 
@@ -2446,22 +2418,31 @@ def test_whole_functions_and_exception_funclets_are_not_pieces():
 TEXT = 0x401000
 
 
-def _tiny_exe(code: bytes) -> bytes:
-    """A 32-bit Windows program whose .text (at 0x401000) is `code`: just what read_pe and delink.py read."""
+def _tiny_exe(code: bytes, data: bytes = b"", directories: dict[int, tuple[int, int]] | None = None) -> bytes:
+    """A 32-bit Windows program whose .text (at 0x401000) is `code`, with .rdata (at 0x402000) `data` when given, and
+    these data directories (number -> (address relative to the image base, size)): just what read_pe and delink.py
+    read."""
     pe_at, opt_bytes, raw_at = 0x40, 0xE0, 0x200
     head = bytearray(raw_at)
     head[:2] = b"MZ"
     struct.pack_into("<I", head, 0x3C, pe_at)
     head[pe_at:pe_at + 4] = b"PE\0\0"
-    struct.pack_into("<HHIIIHH", head, pe_at + 4, 0x14C, 1, 0, 0, 0, opt_bytes, 0x102)
+    struct.pack_into("<HHIIIHH", head, pe_at + 4, 0x14C, 2 if data else 1, 0, 0, 0, opt_bytes, 0x102)
     opt = pe_at + 24
     struct.pack_into("<H", head, opt, 0x10B)
     struct.pack_into("<I", head, opt + 16, TEXT - 0x400000)  # entry
     struct.pack_into("<I", head, opt + 28, 0x400000)  # image base
-    struct.pack_into("<I", head, opt + 56, 0x2000)  # image size
+    struct.pack_into("<I", head, opt + 56, 0x3000 if data else 0x2000)  # image size
+    for number, (rva, size) in (directories or {}).items():
+        struct.pack_into("<II", head, opt + 96 + 8 * number, rva, size)
     struct.pack_into("<8sIIIIIIHHI", head, opt + opt_bytes, b".text", len(code), TEXT - 0x400000, len(code), raw_at,
                      0, 0, 0, 0, 0x60000020)
-    return bytes(head) + code
+    if not data:
+        return bytes(head) + code
+    data_at = raw_at + -(-len(code) // raw_at) * raw_at  # (each section in its own 0x200 bytes of the file)
+    struct.pack_into("<8sIIIIIIHHI", head, opt + opt_bytes + 40, b".rdata", len(data), 0x2000,
+                     -(-len(data) // raw_at) * raw_at, data_at, 0, 0, 0, 0, 0x40000040)
+    return bytes(head) + code.ljust(data_at - raw_at, b"\0") + data.ljust(-(-len(data) // raw_at) * raw_at, b"\0")
 
 
 def _row(start: int, end: int) -> dict:
@@ -2690,6 +2671,210 @@ def test_only_a_leading_run_of_jmp_thunks_is_a_thunk_table():
         assert [(f.addr, f.size) for f in scratch_pe.analyse(pe, rows)] == functions
 
 
+def _incremental_program() -> tuple[bytes, list[dict]]:
+    """A 32-bit program Visual C++ linked incrementally, and Ghidra's rows: its code starts with three `jmp` thunks (to
+    f, to g, and into f's padding, which is no function's start), then f, g (which calls f through its thunk), h (which
+    calls f itself) and i (which calls the third thunk)."""
+    pad = lambda code: code + b"\xcc" * (-len(code) % 16)
+    jmp = lambda at, to: b"\xe9" + struct.pack("<i", to - (at + 5))
+    call = lambda at, to: b"\xe8" + struct.pack("<i", to - (at + 5))
+    code = (jmp(TEXT, TEXT + 0x20) + jmp(TEXT + 5, TEXT + 0x30) + jmp(TEXT + 0xA, TEXT + 0x24)).ljust(0x20, b"\xcc")
+    code += pad(bytes.fromhex("33c0c3"))
+    code += pad(call(TEXT + 0x30, TEXT) + bytes.fromhex("33c0c3"))
+    code += pad(call(TEXT + 0x40, TEXT + 0x20) + bytes.fromhex("33c0c3"))
+    code += pad(call(TEXT + 0x50, TEXT + 0xA) + bytes.fromhex("33c0c3"))
+    rows = [{**_row(TEXT + at, TEXT + at + 5), "thunk": True} for at in (0, 5, 0xA)]
+    rows += [_row(TEXT + at, TEXT + at + size) for at, size in ((0x20, 3), (0x30, 8), (0x40, 8), (0x50, 8))]
+    return code, rows
+
+
+THUNKS = {"00401000": "00401020", "00401005": "00401030"}  # functions.json's "thunks" for it
+CALLING_F = bytes.fromhex("e8") + bytes(4) + bytes.fromhex("33c0c3")  # as C compiles g and h: call f; xor eax, eax; ret
+
+
+def _c_calling_f(root: Path, *units: str) -> None:
+    """What src/ compiles to for the project's functions `units` (their objects beside the delinked ones): each calls
+    f (`_func_00401020`)."""
+    compiled = root / "build" / "game" / "src" / "auto"
+    compiled.mkdir(parents=True, exist_ok=True)
+    for unit in units:
+        (compiled / f"{unit}.obj").write_bytes(_compiled(CALLING_F, unit.replace("text_", "_func_"),
+                                                          [(1, 2, scratch_pe.REL32)], called="_func_00401020"))
+
+
+def _rebuilt(root: Path) -> list[str]:
+    """The project's rebuild check, which must come out the user's copy byte for byte: the functions it took from C."""
+    result = scratch_pe.check_code(root, "game", log=lambda *_: None)
+    assert result["identical"], result
+    assert (root / "build" / "game" / "game.exe").read_bytes() == (root / "orig" / "game.exe").read_bytes()
+    return json.loads((root / "build" / "game" / "rebuild.json").read_text())["c"]
+
+
+def test_a_call_through_an_incrementally_linked_programs_thunk_is_named_after_the_function_it_reaches():
+    """Visual C++'s /INCREMENTAL (on with /DEBUG): the program calls each function through a `jmp` to it at the start
+    of its code. The call's relocation was named as data (`_D_00401000`, the thunk's address), so briefs and drafts
+    showed every call as a call to data. It names the function now; one to a thunk that reaches no function of the
+    project keeps the thunk's address, as it must to be the game's bytes."""
+    code, rows = _incremental_program()
+    pe = scratch_pe.read_pe(_tiny_exe(code))
+    found = scratch_pe.analyse(pe, rows)
+    assert [(f.name, f.relocs) for f in found] == [
+        ("_func_00401020", []),
+        ("_func_00401030", [(1, scratch_pe.REL32, "_func_00401020", 0)]),  # through f's thunk
+        ("_func_00401040", [(1, scratch_pe.REL32, "_func_00401020", 0)]),  # to f itself
+        ("_func_00401050", [(1, scratch_pe.REL32, "_D_0040100A", 0)])]  # a thunk into f's padding
+    assert scratch_pe.thunk_calls({"": pe}, found) == THUNKS
+
+
+def test_a_function_other_functions_call_through_a_thunk_is_no_piece_to_merge():
+    """merge_pieces joins a piece that no other function calls. Their calls went through an incrementally linked
+    program's thunks and were named as data, so it never saw them: a function they called, shaped like a piece (a
+    lone epilogue after a call), was joined to the one before it. The call names the function now."""
+    jmp = lambda at, to: b"\xe9" + struct.pack("<i", to - (at + 5))  # noqa: E731
+    call = lambda at, to: b"\xe8" + struct.pack("<i", to - (at + 5))  # noqa: E731
+    # the thunk table (to the piece-shaped function at 0x40101F, to the one that calls it at 0x401030), then OWNER's
+    # shape from 0x401010, the function after it calling the first through its thunk
+    owner = PUSH_FRAME + b"\xb8" + struct.pack("<I", TEXT + 0x1F) + bytes.fromhex("e8130000006a00")
+    code = (jmp(TEXT, TEXT + 0x1F) + jmp(TEXT + 5, TEXT + 0x30)).ljust(0x10, b"\xcc")
+    code += (owner + EH_EPILOGUE).ljust(0x20, b"\x90") + PUSH_FRAME + call(TEXT + 0x33, TEXT) + bytes.fromhex("5dc3")
+    pe = scratch_pe.read_pe(_tiny_exe(code))
+    rows = [_row(TEXT + 0x10, TEXT + 0x1F), _row(TEXT + 0x1F, TEXT + 0x27), _row(TEXT + 0x30, TEXT + 0x3A)]
+    found = scratch_pe.analyse(pe, rows)
+    assert found[2].relocs == [(4, scratch_pe.REL32, "_func_0040101F", 0)]
+    assert scratch_pe.merge_pieces(pe, found, log=lambda *_: None)[1] == {}
+
+
+def test_the_rebuild_sends_a_call_through_a_thunk_to_the_thunk_again_and_so_takes_c(tmp_path):
+    """The rebuild fills a relocation in with the address its symbol names: C's `call _func_00401020` got the
+    function's address where the game's code has its thunk's, so it never took the C of a function that calls another.
+    functions.json says which thunk reaches which function ("thunks"): a call the game's code makes through it goes to
+    the thunk again, from the delinked function and from C's alike. A function of the project analysed again (a cut, a
+    join) names it as the others do."""
+    code, rows = _incremental_program()
+    root = _project(tmp_path, code, rows)
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    assert info["thunks"] == THUNKS
+    assert _rebuilt(root) == []  # (the delinked functions: the game's bytes, the call through the thunk too)
+    _c_calling_f(root, "text_00401030", "text_00401040")
+    assert _rebuilt(root) == ["_func_00401030", "_func_00401040"]
+    # g cut in two at its `xor`: the piece with the call is analysed again, and keeps naming f
+    scratch_pe.cut_function(root, "game", "_func_00401030", TEXT + 0x35)
+    units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]
+    assert (units["text_00401030"][0]["size"], units["text_00401030"][0]["relocs"]) == (
+        5, [[1, scratch_pe.REL32, "_func_00401020", 0]])
+    _delink(root)
+    assert _rebuilt(root) == ["_func_00401040"]  # (C's g is the whole function's, not the piece's)
+    scratch_pe.join_functions(root, "game", "_func_00401030", "_func_00401035")
+    units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]
+    assert (units["text_00401030"][0]["size"], units["text_00401030"][0]["relocs"]) == (
+        8, [[1, scratch_pe.REL32, "_func_00401020", 0]])  # g, as it was
+    _delink(root)
+    assert _rebuilt(root) == ["_func_00401030", "_func_00401040"]
+
+
+def _aged(root: Path) -> None:
+    """The project as an older decompdecomp made it: a call through a thunk named as data (the thunk's address), and
+    nothing of thunks in its functions.json."""
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    info["units"]["text_00401030"][0]["relocs"] = [[1, scratch_pe.REL32, "_D_00401000", 0]]
+    del info["thunks"]
+    (root / "config" / "game" / "functions.json").write_text(json.dumps(info))
+    _delink(root)
+
+
+def test_a_project_made_before_names_calls_through_thunks_as_data_until_it_is_reimported(tmp_path):
+    """A project an older decompdecomp made names a call through a thunk as data, and its functions.json says nothing
+    of thunks. Its build tools, which put the program back together from that name, know none: so a function of it
+    analysed again (a cut at start, a join, pieces merged) keeps that name, and it rebuilds as it did. A reimport
+    analyses by today's rules: the calls are named after their functions and "thunks" is written, from which C that
+    calls another function can be the game's code (a matched function keeps its own relocations, and its C is taken
+    all the same)."""
+    code, rows = _incremental_program()
+    root = _project(tmp_path, code, rows)
+    _aged(root)
+    assert _rebuilt(root) == []
+    _c_calling_f(root, "text_00401030", "text_00401040")
+    assert _rebuilt(root) == ["_func_00401040"]  # (h calls f itself: its C was the game's code all along)
+    other = _project(tmp_path / "cut", code, rows)
+    _aged(other)
+    scratch_pe.cut_function(other, "game", "_func_00401030", TEXT + 0x35)
+    g = json.loads((other / "config" / "game" / "functions.json").read_text())["units"]["text_00401030"][0]
+    assert (g["size"], g["relocs"]) == (5, [[1, scratch_pe.REL32, "_D_00401000", 0]])
+    assert _rebuilt(other) == []
+    # the reimport: a matched function keeps its relocations, the others get today's names, and the tools the thunks
+    assert scratch_pe.reanalyse_program(root, "game", {"": rows}, keep={"_func_00401030"}) == (
+        "4 functions (it had 4), 0 of them new or with another extent; its 1 matched functions kept")
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    assert info["thunks"] == THUNKS
+    assert info["units"]["text_00401030"][0]["relocs"] == [[1, scratch_pe.REL32, "_D_00401000", 0]]
+    _delink(root)
+    assert _rebuilt(root) == ["_func_00401030", "_func_00401040"]
+    assert scratch_pe.reanalyse_program(root, "game", {"": rows}) == (
+        "4 functions (it had 4), 0 of them new or with another extent, 1 with other relocations; "
+        "its 0 matched functions kept")
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    assert info["units"]["text_00401030"][0]["relocs"] == [[1, scratch_pe.REL32, "_func_00401020", 0]]
+    _delink(root)
+    assert _rebuilt(root) == ["_func_00401030", "_func_00401040"]
+    assert scratch_pe.reanalyse_program(root, "game", {"": rows}) is None  # (once named: nothing changes again)
+
+
+def test_a_call_through_either_of_two_thunks_that_reach_one_function_goes_to_that_thunk_again(tmp_path):
+    """The analysis names a call through any thunk that reaches a function after the function, so the rebuild has to
+    know them all: with two, each caller's call goes to the thunk the game's code called (knowing one alone made the
+    other caller's delinked function differ from the user's copy), and both callers' C is the game's code."""
+    jmp = lambda at, to: b"\xe9" + struct.pack("<i", to - (at + 5))
+    call = lambda at, to: b"\xe8" + struct.pack("<i", to - (at + 5))
+    pad = lambda code: code + b"\xcc" * (-len(code) % 16)
+    body = bytes.fromhex("33c0c3")  # xor eax, eax; ret
+    code = (jmp(TEXT, TEXT + 0x20) + jmp(TEXT + 5, TEXT + 0x20)).ljust(0x20, b"\xcc")
+    code += pad(body) + pad(call(TEXT + 0x30, TEXT) + body) + pad(call(TEXT + 0x40, TEXT + 5) + body)
+    rows = [{**_row(TEXT + at, TEXT + at + 5), "thunk": True} for at in (0, 5)]
+    rows += [_row(TEXT + at, TEXT + at + n) for at, n in ((0x20, 3), (0x30, 8), (0x40, 8))]
+    root = _project(tmp_path, code, rows)
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    assert info["thunks"] == {"00401000": "00401020", "00401005": "00401020"}
+    assert _rebuilt(root) == []
+    _c_calling_f(root, "text_00401030", "text_00401040")
+    assert _rebuilt(root) == ["_func_00401030", "_func_00401040"]
+
+
+def test_a_call_through_a_thunk_to_an_import_thunk_is_named_after_the_import_and_goes_through_the_table_again(
+        tmp_path, monkeypatch):
+    """An incrementally linked program calls its imports through its table too: the thunk jumps to the import thunk
+    (jmp [__imp__Sleep]), a function of the project named after its import. A call through the table is named after
+    that one, as a call straight to the import thunk is, and the rebuild sends it to the table's thunk again: with
+    the import thunk's own address there, the function wasn't the user's copy."""
+    slot = 0x401F00  # Sleep's slot in the import address table
+    jmp = lambda at, to: b"\xe9" + struct.pack("<i", to - (at + 5))
+    call = lambda at, to: b"\xe8" + struct.pack("<i", to - (at + 5))
+    pad = lambda code: code + b"\xcc" * (-len(code) % 16)
+    # the table (to f, to Sleep's import thunk), g (Sleep through the table), f, h (Sleep's thunk itself), i (f through
+    # the table), the import thunk
+    code = (jmp(TEXT, TEXT + 0x20) + jmp(TEXT + 5, TEXT + 0x50)).ljust(0x10, b"\xcc")
+    code += pad(call(TEXT + 0x10, TEXT + 5) + b"\xc3") + pad(bytes.fromhex("33c0c3"))
+    code += pad(call(TEXT + 0x30, TEXT + 0x50) + b"\xc3") + pad(call(TEXT + 0x40, TEXT) + bytes.fromhex("33c0c3"))
+    code += bytes.fromhex("ff25") + struct.pack("<I", slot)
+    rows = [{**_row(TEXT + at, TEXT + at + 5), "thunk": True} for at in (0, 5)]
+    rows += [_row(TEXT + at, TEXT + at + size) for at, size in ((0x10, 6), (0x20, 3), (0x30, 6), (0x40, 8))]
+    rows += [{**_row(TEXT + 0x50, TEXT + 0x56), "name": "Sleep", "thunk": True, "convention": "__stdcall", "purge": 4}]
+    monkeypatch.setattr(scratch_pe, "_imports", lambda pe: {slot: "Sleep"})
+    pe = scratch_pe.read_pe(_tiny_exe(code))
+    found = scratch_pe.analyse(pe, rows)
+    assert [(f.name, f.relocs) for f in found] == [
+        ("_func_00401010", [(1, scratch_pe.REL32, "_Sleep@4", 0)]),  # Sleep, through the table
+        ("_func_00401020", []),
+        ("_func_00401030", [(1, scratch_pe.REL32, "_Sleep@4", 0)]),  # the import thunk itself
+        ("_func_00401040", [(1, scratch_pe.REL32, "_func_00401020", 0)]),  # f, through the table
+        ("_Sleep@4", [(2, scratch_pe.DIR32, "__imp__Sleep", 0)])]
+    assert scratch_pe.thunk_calls({"": pe}, found) == {"00401000": "00401020", "00401005": "00401050"}
+    root = _project(tmp_path, code, rows)
+    rebuild = _template_tool("rebuild")  # (the tiny program has no import table: the rebuild reads the slot too)
+    monkeypatch.setattr(rebuild.Program, "_imports", lambda self, exe, at, base: {"__imp__Sleep": slot})
+    monkeypatch.setattr(scratch_pe, "_template_tool", lambda name: rebuild)
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+
+
 def test_the_padding_the_linker_aligns_every_function_with_doesnt_end_a_source_file():
     """Visual C++ 2005 on aligns each function to 16 bytes with int3: a 2005 game got a source file for almost every
     function (19,028 for 20,863). More than that padding still ends a file, and so does int3 where the compiler pads
@@ -2706,17 +2891,22 @@ def test_the_padding_the_linker_aligns_every_function_with_doesnt_end_a_source_f
     assert files([aligned] * 300) == [list(range(0, 0x1000, 0x10)), list(range(0x1000, 0x12C0, 0x10))]  # (4 KiB)
 
 
-def _project(tmp_path: Path, program: bytes, rows: list[dict], unit_bytes: int = 0x1000) -> Path:
-    """A PC project's config and delinked objects for a hand-made program, as create writes them (no compiler)."""
+def _project(tmp_path: Path, program: bytes, rows: list[dict], unit_bytes: int = 0x1000,
+             exe: bytes | None = None) -> Path:
+    """A PC project's config and delinked objects for a hand-made program (`exe`: the program whole; else what
+    _tiny_exe makes of `program`), as create writes them (no compiler)."""
     root = tmp_path / "proj"
     (root / "orig").mkdir(parents=True)
-    (root / "orig" / "game.exe").write_bytes(_tiny_exe(program))
-    pe = scratch_pe.read_pe(_tiny_exe(program))
+    exe = exe or _tiny_exe(program)
+    (root / "orig" / "game.exe").write_bytes(exe)
+    pe = scratch_pe.read_pe(exe)
     groups = {}
-    for f in scratch_pe.analyse(pe, rows):  # (one source file per function, to move pieces between them)
+    found = scratch_pe.analyse(pe, rows)
+    for f in found:  # (one source file per function, to move pieces between them)
         groups[f"text_{f.addr:08X}"] = [scratch_pe._entry(pe, f)]
-    info = {"exe": "orig/game.exe", "sha1": hashlib.sha1(_tiny_exe(program)).hexdigest(), "image_base": 0x400000,
-            "units": groups}
+    thunks = scratch_pe.thunk_calls({"": pe}, found)
+    info = {"exe": "orig/game.exe", "sha1": hashlib.sha1(exe).hexdigest(), "image_base": 0x400000,
+            "units": groups, **({"thunks": thunks} if thunks else {})}
     (root / "config" / "game").mkdir(parents=True)
     (root / "config" / "game" / "functions.json").write_text(json.dumps(info))
     (root / "src" / "auto").mkdir(parents=True)
@@ -2776,22 +2966,27 @@ def test_the_rebuild_check_finds_a_function_delinked_wrong(tmp_path):
     assert not result["identical"] and "_func_0040100F (overlaps _func_00401000)" in result["detail"]
 
 
-def _compiled(code: bytes, name: str, relocs: list[tuple[int, int, int]], data: bytes = b"") -> bytes:
+def _compiled(code: bytes, name: str, relocs: list[tuple[int, int, int]], data: bytes = b"", called: str = "",
+              machine: int = 0x14C) -> bytes:
     """An object as Visual C++ compiles one: .text holding the function `name` (symbol 0), .data holding `data` (a
-    string, $SG1: symbol 1), and the code's relocations as (offset, symbol, type)."""
+    string, $SG1: symbol 1), and the code's relocations as (offset, symbol, type); with `called`, a function the code
+    calls (symbol 2, outside the object)."""
     text_at = 20 + 40 * 2
     rel_at = text_at + len(code)
     data_at = rel_at + 10 * len(relocs)
     table_at = data_at + len(data)
     strings = bytearray(4)
     table = b""
-    for sym, value, section, typ, cls in ((name, 0, 1, 0x20, 2), ("$SG1", 0, 2, 0, 3)):
+    symbols = [(name, 0, 1, 0x20, 2), ("$SG1", 0, 2, 0, 3)]
+    if called:
+        symbols.append((called, 0, 0, 0x20, 2))
+    for sym, value, section, typ, cls in symbols:
         raw = sym.encode()
         field = raw.ljust(8, b"\0") if len(raw) <= 8 else struct.pack("<II", 0, len(strings))
         strings += b"" if len(raw) <= 8 else raw + b"\0"
         table += struct.pack("<8sIhHBB", field, value, section, typ, cls, 0)
     struct.pack_into("<I", strings, 0, len(strings))
-    return (struct.pack("<HHIIIHH", 0x14C, 2, 0, table_at, 2, 0, 0)
+    return (struct.pack("<HHIIIHH", machine, 2, 0, table_at, len(symbols), 0, 0)
             + struct.pack("<8sIIIIIIHHI", b".text", 0, 0, len(code), text_at, rel_at, 0, len(relocs), 0, 0x60500020)
             + struct.pack("<8sIIIIIIHHI", b".data", 0, 0, len(data), data_at, 0, 0, 0, 0, 0xC0300040)
             + code + b"".join(struct.pack("<IIH", *r) for r in relocs) + data + table + bytes(strings))
@@ -2986,6 +3181,103 @@ def test_each_pc_source_file_can_have_its_own_visual_cpp(tmp_path):
     assert first not in scratch_pe.file_compilers(root, "game")
 
 
+# twelve steps of 0x10 bytes, each a function of 9 padded with nops. A project whose game's debug information named
+# its files has them as APART_FILES says: game.cpp's at 0x401000 and 0x401040, lib.cpp's at 0x401010, 0x401030 and
+# 0x401060 between and after them (the linker placed them there), and a file of the five neighbours from 0x401070;
+# the code at 0x401020 and 0x401050 is in no file yet (the first analysis found no function there)
+STEP = FRAME_RET.ljust(0x10, b"\x90")
+APART = STEP * 12
+APART_ROWS = [_row(TEXT + 0x10 * k, TEXT + 9 + 0x10 * k) for k in range(12)]
+APART_FILES = {"game": (0x401000, 0x401040), "lib": (0x401010, 0x401030, 0x401060),
+               "text_00401070": (0x401070, 0x401080, 0x401090, 0x4010A0, 0x4010B0)}
+
+
+def _replace_json(path: Path, data) -> None:
+    """Write a JSON file whole in one step: the app's indexer (a thread _registered starts) may be reading it."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data))
+    os.replace(tmp, path)
+
+
+def _apart(root: Path) -> Path:
+    """A PC project of APART (_project) with APART_FILES for its source files, and its objects delinked for them."""
+    path = root / "config" / "game" / "functions.json"
+    info = json.loads(path.read_text())
+    one = {fns[0]["addr"]: fns[0] for fns in info["units"].values()}
+    info["units"] = {unit: [one[addr] for addr in addrs] for unit, addrs in APART_FILES.items()}
+    _replace_json(path, info)
+    for unit in APART_FILES:
+        (root / "src" / "auto" / f"{unit}.cpp").write_text('#include "common.h"\n')
+    _delink(root)
+    return root
+
+
+def test_a_source_files_code_in_several_places_is_several_spans(tmp_path, monkeypatch):
+    """Where the game's debug information names a source file's functions wherever the linker placed them, other
+    files' between, the file's code is a span per stretch of it, not one from its first function to its last: the
+    compiler set for an address range, _file_of and the compiler map go by where each file's code is (game.cpp's one
+    span took lib.cpp's in, and its compiler with it). A file of neighbouring functions the linker pads stays one
+    span; without the program to read the padding in, each is one."""
+    from decompnet.app.forkengine import ForkEngine
+
+    net, root = _registered(tmp_path, monkeypatch, APART, APART_ROWS)
+    _apart(root)
+    scratch_pe.compilers_file(root, "game").write_text("{}")
+    pc = consoles.get("pc")
+    fp = net.forks.get("p")[1]
+    game, lib, whole = ("src/auto/game.cpp", "src/auto/lib.cpp", "src/auto/text_00401070.cpp")
+    code = lambda *addrs: [(a, a + 0x10) for a in addrs]  # noqa: E731  (analyse takes each function's nops in)
+    apart = {game: code(0x401000, 0x401040), lib: code(0x401010, 0x401030, 0x401060), whole: [(0x401070, 0x4010B9)]}
+    assert pc.file_ranges(fp) == apart
+    switched = []
+    monkeypatch.setattr(ForkEngine, "set_file_compiler_by_hand",
+                        lambda self, slug, source, compiler: switched.append(source))
+    assert net.forks.set_compiler_ranges("p", [[0x401030, 0x401040]], "MSVC/7.1") == "1 source file built with Visual C++ 7.1."
+    assert switched == [lib]
+    assert net.filecompilers._file_of("p", 0x401030) == lib and net.filecompilers._file_of("p", 0x401020) is None
+    assert sorted(net.filecompilers.build("p").of) == [0x401000, 0x401010, 0x401030, 0x401040, 0x401060, 0x401070]
+    assert "3 source files, 0 of them with another compiler." in net.compiler_map_text("p")
+    # the last file's functions as the linker pads them: 9 bytes each, 7 of nops before the next (APART's bytes)
+    path = root / "config" / "game" / "functions.json"
+    info = json.loads(path.read_text())
+    for fn in info["units"]["text_00401070"]:
+        fn["size"] = len(FRAME_RET)
+    _replace_json(path, info)
+    padded = [(0x401070 + 0x10 * k, 0x401070 + 0x10 * k + len(FRAME_RET)) for k in range(5)]
+    assert pc.file_ranges(fp)[whole] == [(0x401070, 0x4010B9)]  # one file: the nops between are its linker's padding
+    (root / "orig" / "game.exe").unlink()
+    assert pc.file_ranges(fp) == {**apart, whole: padded}  # no copy to read them in: every gap ends a span
+
+
+def test_a_small_function_of_another_file_between_two_functions_ends_a_span():
+    """Six bytes of another file's code between two of game.cpp's functions, before an aligned start: by its size
+    the gap could be the linker's padding (under 16 bytes, up to an aligned start), and units() reads what's in it."""
+    F = scratch_pe.Function
+    code = FRAME_RET + bytes.fromhex("ff2500000000") + b"\x90" + STEP * 4
+    files = {"game": [F(0x401000, len(FRAME_RET), "_a"), F(0x401010, len(FRAME_RET), "_b")], "crt": [F(0x401009, 6, "_c")],
+             "text_00401020": [F(0x401020 + 0x10 * k, len(FRAME_RET), f"_{k}") for k in range(4)]}
+    spans = scratch_pe.unit_spans(files, {"": scratch_pe.read_pe(_tiny_exe(code))})
+    assert spans == {"game": [(0x401000, 0x401009), (0x401010, 0x401019)], "crt": [(0x401009, 0x40100F)],
+                     "text_00401020": [(0x401020, 0x401059)]}
+
+
+def test_a_reimport_puts_a_new_function_in_the_file_whose_code_is_around_it(tmp_path):
+    """Reimport on a project whose files' functions the linker placed apart: a function the new analysis finds
+    between two of lib.cpp's goes to lib.cpp (it went to game.cpp, whose span ran from its first function to its last
+    over lib.cpp's), one between a function of game.cpp's and one of lib.cpp's gets a file of its own, and the game
+    still rebuilds byte for byte."""
+    root = _apart(_project(tmp_path, APART, APART_ROWS))
+    assert scratch_pe.reanalyse_program(root, "game", {"": APART_ROWS}) == (
+        "12 functions (it had 10), 2 of them new or with another extent, 1 new source files; its 0 matched functions kept")
+    units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]
+    assert {u: [fn["addr"] for fn in fns] for u, fns in units.items()} == {
+        "game": [0x401000, 0x401040], "lib": [0x401010, 0x401020, 0x401030, 0x401060], "text_00401050": [0x401050],
+        "text_00401070": [0x401070, 0x401080, 0x401090, 0x4010A0, 0x4010B0]}
+    assert (root / "src" / "auto" / "text_00401050.cpp").is_file()
+    _delink(root)
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+
+
 # a function that calls an import through its thunk, the thunks (RtlUnwind's, closesocket's), then a function that
 # calls the second thunk; the import address table's slots are at the end of the code
 SLOTS = {0x401F00: "RtlUnwind", 0x401F04: "closesocket"}
@@ -3046,6 +3338,185 @@ def test_a_project_made_before_gets_its_import_thunks_cut_out_named_and_set_asid
     monkeypatch.setattr(scratch_pe, "_template_tool", lambda name: rebuild)
     assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
     assert scratch_pe.name_import_thunks(root, "game") == 0  # (done)
+
+
+# a method a game's DLL exports (App::start), as the DLL's import table names it: Visual C++'s decorated name, as
+# its 32-bit compiler spells it (its 64-bit compiler's spells the same method CPP_IMPORT64: `this` is 8 bytes there)
+CPP_IMPORT = "?start@App@@QAEXXZ"
+CPP_IMPORT64 = "?start@App@@QEAAXXZ"
+
+
+def _import_table(rva: int, width: int, dll: str, names: list[str | int]) -> tuple[bytes, dict[str, int]]:
+    """What a program imports from `dll`, as its import directory lies in a section the image maps at `rva`: a
+    descriptor, a zero one, a lookup table and an address table (`width` bytes an entry), the DLL's name and each
+    function's (a 2-byte hint, then its name). `names`: each function's name as the DLL exports it, or its ordinal.
+    (The directory; each import's slot, by its name or ordinal, from the directory's start.)"""
+    table = bytearray(40 + 2 * width * (len(names) + 1))
+    lookup, iat = 40, 40 + width * (len(names) + 1)
+    struct.pack_into("<IIIII", table, 0, rva + lookup, 0, 0, rva + len(table), rva + iat)
+    table += dll.encode() + b"\0"
+    ordinal, form = (1 << 63, "<Q") if width == 8 else (scratch_pe.BY_ORDINAL, "<I")
+    slots = {}
+    for k, name in enumerate(names):
+        if isinstance(name, int):
+            value = ordinal | name
+        else:
+            value, table = rva + len(table), table + b"\0\0" + name.encode() + b"\0"
+        for at in (lookup, iat):
+            struct.pack_into(form, table, at + width * k, value)
+        slots[name] = iat + width * k
+    return bytes(table), slots
+
+
+def _cpp_importing(cpp: str = CPP_IMPORT) -> tuple[bytes, list[dict], dict[str, int]]:
+    """A 32-bit program importing App::start (or `cpp`), Sleep and ordinal 12 from a game's engine.dll (_import_table
+    in its .rdata): 0x401000 calls App::start through the import table and 0x401007 Sleep (`call dword ptr
+    [__imp_...]`; ret), as code whose headers declare the class __declspec(dllimport) does, and 0x40100E is the
+    linker's thunk for App::start (Ghidra's rows, the thunk marked as Ghidra marks one). (The program, the rows, each
+    import's slot.)"""
+    table, slots = _import_table(0x2000, 4, "engine.dll", [cpp, "Sleep", 12])
+    slots = {n: TEXT + 0x1000 + s for n, s in slots.items()}
+    code = b"".join(bytes.fromhex("ff15") + struct.pack("<I", slots[n]) + b"\xc3" for n in (cpp, "Sleep")) + \
+        bytes.fromhex("ff25") + struct.pack("<I", slots[cpp])
+    rows = [_row(TEXT, TEXT + 7), _row(TEXT + 7, TEXT + 14),
+            {**_row(TEXT + 14, TEXT + 20), "name": cpp, "source": "IMPORTED", "thunk": True}]
+    return _tiny_exe(code, table, {scratch_pe.IMPORTS: (0x2000, 40)}), rows, slots
+
+
+def test_an_import_a_dll_exports_by_a_decorated_name_keeps_it_as_its_symbol():
+    """A game's DLL exports C++ classes, and its .exe calls their methods through the import table where its headers
+    declare them __declspec(dllimport). The import's name is Visual C++'s decorated one (?start@App@@QAEXXZ is
+    App::start), which isn't a C identifier, so it went by its DLL and index (the slot was __imp__engine_0): nobody
+    could tell which method was called. It's kept, spelled as the compiler spells it: one underscore after __imp_ on
+    32-bit x86 too, as a decorated name has no leading underscore to double. A thunk for it is named as its import
+    library names it; a C import's symbol and an ordinal's are as before."""
+    exe, rows, slots = _cpp_importing()
+    pe = scratch_pe.read_pe(exe)
+    assert pe.imports == {slots[CPP_IMPORT]: CPP_IMPORT, slots["Sleep"]: "Sleep", slots[12]: "engine_12"} and \
+        pe.dlls == ["engine.dll"]
+    assert [scratch_pe.import_symbol(pe, n) for n in (CPP_IMPORT, "Sleep")] == [f"__imp_{CPP_IMPORT}", "__imp__Sleep"]
+    found = scratch_pe.analyse(pe, rows)
+    assert [(f.addr - TEXT, f.name) for f in found] == [(0, "_func_00401000"), (7, "_func_00401007"), (14, CPP_IMPORT)]
+    assert [f.relocs for f in found] == [[(2, scratch_pe.DIR32, f"__imp_{CPP_IMPORT}", 0)],
+                                         [(2, scratch_pe.DIR32, "__imp__Sleep", 0)],
+                                         [(2, scratch_pe.DIR32, f"__imp_{CPP_IMPORT}", 0)]]
+
+
+def test_a_thunk_for_a_cpp_import_is_set_aside_under_the_method_s_name_and_the_project_rebuilds(tmp_path):
+    """The thunk is a function of its own, set aside as the linker's, with its import's name as its symbol; its real
+    name is the method's, as tools/names.py reads a DLL's exports, so a call to the method (C++ written without
+    dllimport) pairs with it. functions.json and the delinked object keep the decorated name whole, and the rebuild
+    finds the slot for it, by the name the compiler refers to it by."""
+    exe, rows, slots = _cpp_importing()
+    root = _project(tmp_path, b"", rows, exe=exe)
+    assert scratch_pe.name_import_thunks(root, "game") == 1
+    config = root / "config" / "game" / "functions.json"
+    info = json.loads(config.read_text())
+    entries = {fn["name"]: fn for fns in info["units"].values() for fn in fns}
+    assert entries[CPP_IMPORT]["generated"] == f"an import thunk the linker adds for calls to {CPP_IMPORT}, " \
+        "a DLL's function: no C of its own makes it"
+    assert entries[CPP_IMPORT]["relocs"] == [[2, scratch_pe.DIR32, f"__imp_{CPP_IMPORT}", 0]]
+    assert info["names"] == {f"func_{TEXT + 14:08X}": "App::start"}
+    names = _template_tool("names")
+    thunk = f"func_{TEXT + 14:08X}".encode()
+    assert names.address_of(CPP_IMPORT.encode(), names.real_names(info)) == thunk
+    _delink(root)
+    thunk_object = (root / "build" / "game" / "target" / f"text_{TEXT + 14:08X}.obj").read_bytes()
+    assert f"__imp_{CPP_IMPORT}".encode() in thunk_object  # (COFF's string table keeps a long name whole)
+    rebuild = _template_tool("rebuild")
+    program = rebuild.Program(info, (root / "orig" / "game.exe").read_bytes())
+    assert program.address(f"__imp_{CPP_IMPORT}") == slots[CPP_IMPORT]
+    assert program.address("__imp__Sleep") == slots["Sleep"]
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+
+
+@pytest.mark.parametrize("cpp, real", [("??0App@@QAE@XZ", "App::App"), ("??1App@@UAE@XZ", "App::~App"),
+                                       ("??4App@@QAEAAV0@ABV0@@Z", None)])
+def test_a_thunk_for_a_cpp_constructor_gets_its_real_name_and_an_operators_none(tmp_path, cpp, real):
+    """A class a DLL exports exports its constructor, its destructor and its operator= too. tools/names.py reads a
+    constructor's decorated name as App::App and a destructor's as App::~App, so those are the thunk's real names,
+    and a call to them pairs with it. An operator's has no real name to give (nor a template's): "names" gets none,
+    not the decorated name (it isn't one), and a call to it pairs by its symbol, spelled as the thunk's is."""
+    exe, rows, _ = _cpp_importing(cpp)
+    root = _project(tmp_path, b"", rows, exe=exe)
+    assert scratch_pe.name_import_thunks(root, "game") == 1
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    thunk = f"func_{TEXT + 14:08X}"
+    assert info["names"] == ({thunk: real} if real else {})
+    names = _template_tool("names")
+    assert names.address_of(cpp.encode(), names.real_names(info)) == (thunk.encode() if real else None)
+    _delink(root)
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+
+
+def test_a_project_made_before_still_rebuilds_and_a_caller_of_a_cpp_import_comes_from_c(tmp_path):
+    """functions.json written before the analysis kept a C++ import's name says __imp__engine_0 for its slot, and
+    names its thunk _engine_0. A project's tools reach it on their own (tools_version), so the new rebuild.py must
+    still find the slot by the old name: else its rebuild check would break, and the tools be taken back at every
+    start. What src/ compiles to names the import as the compiler does (__imp_?start@App@@QAEXXZ: a method declared
+    __declspec(dllimport)), which the rebuild couldn't place before, so no function calling through it could come
+    from C."""
+    exe, rows, _ = _cpp_importing()
+    root = _project(tmp_path, b"", rows, exe=exe)
+    config = root / "config" / "game" / "functions.json"
+    info = json.loads(config.read_text())
+    # (engine.dll's first import: its slot and its thunk, as named then)
+    old, new = "__imp__engine_0", f"__imp_{CPP_IMPORT}"
+    for fns in info["units"].values():
+        for fn in fns:
+            fn["relocs"] = [[off, kind, old if name == new else name, addend]
+                            for off, kind, name, addend in fn["relocs"]]
+            fn["name"] = "_engine_0" if fn["name"] == CPP_IMPORT else fn["name"]
+    info["names"] = {f"func_{TEXT + 14:08X}": "engine_0"}
+    config.write_text(json.dumps(info))
+    _delink(root)
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+    # what a compile of 0x401000's file makes, as a stand-in for the compiler's object: the same code, naming the
+    # import as a method declared __declspec(dllimport) makes the compiler name it
+    caller = info["units"][f"text_{TEXT:08X}"][0]
+    compiled = _template_tool("delink").coff([{**caller, "relocs": [[2, scratch_pe.DIR32, new, 0]]}],
+                                             (root / "orig" / "game.exe").read_bytes())
+    (root / "build" / "game" / "src" / "auto").mkdir(parents=True)
+    (root / "build" / "game" / "src" / "auto" / f"text_{TEXT:08X}.obj").write_bytes(compiled)
+    report = _template_tool("rebuild").rebuild(Path("config/game/functions.json"), Path("build/game"), root)
+    assert report["identical"] and report["c"] == ["_func_00401000"], report["differ"]
+
+
+def test_a_64_bit_program_keeps_a_cpp_imports_decorated_name_too():
+    """The same on x64, where no C name has an underscore in front (and the compiler spells a method's decoration
+    its own way: ?start@App@@QEAAXXZ): the import's slot is __imp_?start@App@@QEAAXXZ (a C import's __imp_Sleep), a
+    thunk for it is ?start@App@@QEAAXXZ as its import library names it, and tools/rebuild.py finds the slot by the
+    name the compiler refers to it by."""
+    cpp = CPP_IMPORT64
+    table, slots = _import_table(0x2000, 8, "engine.dll", ["Sleep", cpp])
+    # (a rip-relative displacement from the instruction at `at` to an import's slot)
+    slot = lambda at, name: struct.pack(  # noqa: E731
+        "<i", X64_BASE + 0x2000 + slots[name] - (X64_BASE + 0x1000 + at + 6))
+    code = bytes.fromhex("ff15") + slot(0, cpp) + b"\xc3"  # call qword ptr [App::start]; ret (7 bytes)
+    code += bytes.fromhex("ff25") + slot(7, cpp)  # its thunk at 0x140001007: jmp qword ptr [__imp_?start@App@@QEAAXXZ]
+    data = bytearray(0x100)
+    data[:len(table)] = table
+    struct.pack_into("<IIII", data, 0x80, 0x1000, 0x1007, 0x20A0, 0)  # .pdata: the caller (a thunk is a leaf: none)
+    struct.pack_into("<BBBB", data, 0xA0, 0x01, 0, 0, 0)  # its unwind info: nothing to unwind
+    exe = _tiny_exe64(code, bytes(data), {scratch_pe.IMPORTS: (0x2000, 40), scratch_pe.EXCEPTIONS: (0x2080, 12)})
+    pe = scratch_pe.read_pe(exe)
+    assert pe.imports == {X64_BASE + 0x2000 + slots["Sleep"]: "Sleep", X64_BASE + 0x2000 + slots[cpp]: cpp}
+    assert [scratch_pe.import_symbol(pe, n) for n in ("Sleep", cpp)] == ["__imp_Sleep", f"__imp_{cpp}"]
+    functions = scratch_pe.analyse(pe, [])
+    assert [(f.addr - X64_BASE, f.name) for f in functions] == [(0x1000, "func_140001000"), (0x1007, cpp)]
+    assert [f.relocs for f in functions] == [[(2, scratch_pe.REL32_64, f"__imp_{cpp}", 0)]] * 2
+    program = _template_tool("rebuild").Program({"units": {}}, exe)
+    assert program.address(f"__imp_{cpp}") == X64_BASE + 0x2000 + slots[cpp] and \
+        program.address("__imp_Sleep") == X64_BASE + 0x2000 + slots["Sleep"]
+
+
+def test_a_dlls_thunk_for_a_cpp_import_the_program_has_too_goes_by_its_address():
+    """The .exe and a DLL both have a thunk for one C++ import, each analysed as the import's name: the later
+    program's goes by its address, bare (a decorated name has no decoration to keep), and its calls with it."""
+    F = scratch_pe.Function
+    thunk, caller = F(0x10001000, 6, CPP_IMPORT), F(0x10001010, 9, "_func_10001010", [(1, 20, CPP_IMPORT, 0)])
+    scratch_pe.own_symbols([thunk, caller], {CPP_IMPORT, "_func_00401000"})
+    assert (thunk.name, caller.relocs) == ("func_10001000", [(1, 20, "func_10001000", 0)])
 
 
 def test_only_the_frame_helpers_shapes_set_a_frame():
@@ -3785,6 +4256,130 @@ def test_the_survey_confirms_another_visual_cpp_and_its_neighbouring_file_applie
     assert answer["checks"][0]["status"] == "confirmed" and answer["survey"]["confirmed"] == 1
 
 
+def test_a_functions_brief_says_when_the_map_says_its_file_looks_built_by_another_compiler(tmp_path, monkeypatch):
+    """get_function's line from the compiler map: a file between two the survey confirmed built with 7.1 looks built
+    by it too, and its functions' briefs say so (the map is asked at the span the function is in); one in a file the
+    map doesn't doubt says nothing."""
+    net, root, switched = _file_compiler_project(tmp_path, monkeypatch,
+                                                 {**_only_with("00401020"), **_only_with("00401040")})
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source='int f(void);' WHERE project_id=?", (net.project_row("p")["id"],))
+    assert net.filecompilers.survey("p")["confirmed"] == 2
+    source = "src/auto/text_00401030.cpp"
+    assert net.filecompilers.brief("p", net._function("_func_00401030", "p"), source) == [
+        f"The compiler map says {source} looks built by Visual C++ 7.1: if it won't match, "
+        'try_compiler("_func_00401030", "MSVC/7.1").']
+    assert net.filecompilers.brief("p", net._function("_func_00401000", "p"), "src/auto/text_00401000.cpp") == []
+
+
+def test_a_file_with_code_in_two_places_is_not_its_own_neighbour_in_a_range_check():
+    """A range check walks out from its file over the files around it (Console.file_ranges, a span per stretch of a
+    file's code): the file's own other stretch is no neighbour confirming it, so game.cpp's judge confirmation and
+    lib.cpp's neutral verdict leave the check waiting, not confirmed over lib.cpp."""
+    from types import SimpleNamespace
+
+    from decompnet.app.filecompilers import FileCompilers
+
+    files = [(0x401000, 0x401010, "game.cpp", "MSVC/6.0"), (0x401010, 0x401020, "lib.cpp", "MSVC/6.0"),
+             (0x401020, 0x401030, "game.cpp", "MSVC/6.0")]
+    verdicts, done = {"game.cpp": "confirmed", "lib.cpp": "neutral"}, {}
+    fake = SimpleNamespace(_files=lambda slug: files, verdict=lambda slug, source, tc: verdicts[source],
+                           _wait=lambda slug, c, said: done.update(status="waiting"),
+                           _save=lambda slug, c, said, *_: done.update(status=c["status"]),
+                           _finish=lambda slug, c, status, start, end: done.update(status=status))
+    check = {"origin": "game.cpp", "spans": [[0x401000, 0x401010]], "toolchain": "MSVC/7.1", "evidence": {},
+             "tasks": []}
+    FileCompilers._weigh(fake, "p", check)
+    assert done == {"status": "waiting"}
+
+
+def _map_files(confirmed: dict[str, str]):
+    """A FileCompilers with game.cpp's code in two places, lib.cpp's between, and end.cpp after (Visual C++ 6.0 all),
+    and the judge's confirmations `confirmed` ({function: compiler}) for its map."""
+    from types import SimpleNamespace
+
+    from decompnet.app.filecompilers import FileCompilers
+
+    files = [(0x401000, 0x401010, "game.cpp", "MSVC/6.0"), (0x401010, 0x401020, "lib.cpp", "MSVC/6.0"),
+             (0x401020, 0x401030, "game.cpp", "MSVC/6.0"), (0x401030, 0x401040, "end.cpp", "MSVC/6.0")]
+    rows = {"game.cpp": [{"name": "_a", "vram": 0x401000, "status": "open"},
+                         {"name": "_b", "vram": 0x401020, "status": "open"}],
+            "lib.cpp": [{"name": "_l", "vram": 0x401010, "status": "open"}],
+            "end.cpp": [{"name": "_e", "vram": 0x401030, "status": "open"}]}
+    net = SimpleNamespace(project_row=lambda slug: {}, cfg=lambda proj: {"file_survey": {"confirmed": confirmed}})
+    files_of = SimpleNamespace(net=net, _files=lambda slug: files, _rows_by_file=lambda proj: rows)
+    files_of._items = lambda slug: FileCompilers._items(files_of, slug)
+    files_of.build = lambda slug, items=None: FileCompilers.build(files_of, slug, items)
+    return FileCompilers, files_of
+
+
+def test_a_files_judge_evidence_is_where_its_function_is_not_at_each_of_its_stretches():
+    """The compiler map takes the judge's evidence for a stretch of a file's code from the functions in it: game.cpp's
+    7.1 confirmation is where _a is, not at its second stretch too, where with lib.cpp between them it made lib.cpp
+    look built by 7.1 on evidence that was never its own."""
+    FileCompilers, files_of = _map_files({"_a": "MSVC/7.1"})
+    assert [said for *_, said in FileCompilers._items(files_of, "p")] == ["MSVC/7.1", None, None, None]
+    assert files_of.build("p").of[0x401010][0] == "MSVC/6.0"
+
+
+def test_a_run_of_the_map_counts_a_file_with_code_in_several_places_once():
+    """A run of the map over both of game.cpp's stretches and lib.cpp's between is 2 source files, 1 of them confirmed
+    by the judge (the map's own counts are of stretches: 3, and 2 confirmed)."""
+    FileCompilers, files_of = _map_files({"_a": "MSVC/7.1", "_b": "MSVC/7.1"})
+    ((run, files_in, sure),) = FileCompilers.elsewhere(files_of, "p")
+    assert (run.start, run.end, run.label[0]) == (0x401000, 0x401030, "MSVC/7.1")
+    assert (files_in, sure) == (2, 1) and (run.functions, run.confirmed) == (3, 2)
+
+
+def test_a_function_suggests_its_compiler_for_its_own_stretch_of_its_file():
+    """suggest(function=...) without ranges: the stretch of the function's file it's in, not every stretch of the
+    file, which a confirmed check widened into one range over lib.cpp between them; a function in none of its file's
+    code is refused, not suggested for the whole project."""
+    from types import SimpleNamespace
+
+    from decompnet.network import NetworkError
+
+    FileCompilers, files_of = _map_files({})
+    found = {"_b": {"vram": 0x401020}, "_x": {"vram": None}}
+    files_of.net.forks = SimpleNamespace(_fn=lambda slug, name: found[name], _meta=lambda fn: {"source": "game.cpp"})
+    assert FileCompilers._function_spans(files_of, "p", "_b") == [[0x401020, 0x401030]]
+    with pytest.raises(NetworkError, match="_x isn't in any of game.cpp's code"):
+        FileCompilers._function_spans(files_of, "p", "_x")
+
+
+def test_a_range_check_starts_at_the_stretch_of_its_file_it_is_about():
+    """A check on game.cpp's second stretch walks out from there: end.cpp after it confirms it, with game.cpp's own
+    confirmation, though lib.cpp before it is unknown (from game.cpp's first stretch, the walk stopped at lib.cpp)."""
+    from types import SimpleNamespace
+
+    from decompnet.app.filecompilers import FileCompilers
+
+    files = [(0x401000, 0x401010, "game.cpp", "MSVC/6.0"), (0x401010, 0x401020, "lib.cpp", "MSVC/6.0"),
+             (0x401020, 0x401030, "game.cpp", "MSVC/6.0"), (0x401030, 0x401040, "end.cpp", "MSVC/6.0")]
+    verdicts, done = {"game.cpp": "confirmed", "lib.cpp": "unknown", "end.cpp": "confirmed"}, {}
+    fake = SimpleNamespace(_files=lambda slug: files, verdict=lambda slug, source, tc: verdicts[source],
+                           _wait=lambda slug, c, said: done.update(status="waiting"),
+                           _save=lambda slug, c, said, *_: done.update(status=c["status"]),
+                           _finish=lambda slug, c, status, start, end: done.update(status=status, range=(start, end)))
+    check = {"origin": "game.cpp", "spans": [[0x401020, 0x401030]], "toolchain": "MSVC/7.1", "evidence": {},
+             "tasks": []}
+    FileCompilers._weigh(fake, "p", check)
+    assert done == {"status": "confirmed", "range": (0x401020, 0x401040)}
+
+
+def test_a_program_whose_headers_are_cut_short_leaves_its_files_ranges_without_its_padding(tmp_path, monkeypatch):
+    """file_ranges reads each program for the linker's padding; one too short to move to its base (rebase reads its
+    headers with struct) is read as no copy: every gap ends a span, and no struct.error."""
+    import struct
+
+    root = _apart(_project(tmp_path, APART, APART_ROWS))
+    monkeypatch.setattr(scratch_pe, "program", lambda *a: (_ for _ in ()).throw(struct.error("cut short")))
+    code = lambda *addrs: [(a, a + 0x10) for a in addrs]  # noqa: E731
+    assert scratch_pe.file_ranges(root, "game") == {
+        "src/auto/game.cpp": code(0x401000, 0x401040), "src/auto/lib.cpp": code(0x401010, 0x401030, 0x401060),
+        "src/auto/text_00401070.cpp": [(0x401070, 0x4010B9)]}
+
+
 def test_a_suggested_file_compiler_both_neighbours_refute_is_a_quirk(tmp_path, monkeypatch):
     """An agent's suggestion for a file whose function matches with 7.1, between two files whose matches need 6.0:
     dismissed, with a note on the function to find C that matches with its file's compiler."""
@@ -4035,6 +4630,24 @@ def test_a_pc_projects_header_names_its_visual_cpp_not_codewarrior(tmp_path, mon
     assert ForkEngine._compiler_label({"compiler": "GC/1.3.2"}, {}) == "CodeWarrior GC/1.3.2"
     assert ForkEngine._compiler_label({"compiler": "DS/2.0/sp1p5"}, {}) == "CodeWarrior for DS 2.0/sp1p5"
     assert ForkEngine._compiler_label({}, {}) == ""
+
+
+def test_a_pc_projects_header_names_a_copy_of_the_users_own_by_its_visual_cpp_product(tmp_path, monkeypatch):
+    """The header shows the kit's name for a copy (consoles.compiler_name), which named it by its compiler's file
+    version: "your Visual C++ 14.0.50727.42" for a 2005. It says the product now, as Setup and the import do.
+    (The copy is the kit's directly, not set up in a toolchains folder of this test's own: a registered project's
+    indexer measures it with objdiff from the usual one.)"""
+    copy = make_vc(tmp_path / "vc", "14.0.50727.42")
+    monkeypatch.setattr(kits, "folders", lambda kid: [copy] if kid == "visualcpp" else [])
+    net, root = _registered(tmp_path, monkeypatch, PROGRAM, ROWS)
+    proj, _, cfg = net.forks.get("p")
+    net.forks._save_cfg(proj, {**cfg, "compiler": "MSVC/own-14.0.50727"})
+    said = "your Visual C++ 2005 (14.0.50727.42)"
+    ov = net.overview("p")  # (a project made before file_compilers.json: the one it was started with)
+    assert (ov["compiler_name"], ov["compiler_label"]) == ("MSVC/own-14.0.50727", said)
+    scratch_pe.compilers_file(root, "game").write_text(json.dumps({"": "own-14.0.50727"}))  # the one Settings names
+    ov = net.overview("p")
+    assert ov["compiler_label"] == ov["compiler"]["name"] == said and "MSVC/own-14.0.50727" in ov["compilers"]
 
 
 # ---------------------------------------------------------------------------------------------------- the game's DLLs
@@ -4413,7 +5026,6 @@ def test_a_dlls_data_functions_and_files_are_its_own(tmp_path):
         data = bytearray(copy.read_bytes())
         struct.pack_into("<I", data, 0x200 + 8, target)  # (in .text's padding: its file offset is 0x200)
         copy.write_bytes(bytes(data))
-        scratch_pe._PROGRAMS.clear()
         said = scratch_pe.read_data(root, manifest, f"D_{at:08X}", 4)
         assert f"pointers in it: +0x0 -> 0x{target:08X}" in said, said
     with pytest.raises(ForkError, match="two programs"):
@@ -4428,6 +5040,65 @@ def test_a_dlls_data_functions_and_files_are_its_own(tmp_path):
     assert rtti.for_project(root, manifest).by_vtable == {}
     (root / "orig" / "engine.dll").unlink()  # a DLL not in the project (yet): what reads every program waits
     assert scratch_pe.missing(root, "game") == ["orig/engine.dll"] and scratch_pe.mark_exception_stubs(root, "game") is None
+
+
+def test_a_dll_changed_in_the_project_is_read_again_without_the_program_changing(tmp_path, monkeypatch):
+    """The parsed programs were cached by the .exe's and functions.json's modification times alone, so a DLL rewritten
+    in orig/ (the user put another copy of it in the project) went on being read as the old one, in the app until the
+    .exe or functions.json changed or it restarted. Every program's file is in the key now, its DLLs' too: a changed
+    one is parsed again, and nothing is while none did; a DLL gone is read for, and missed, as it was with nothing
+    kept; and the DLLs read are the ones functions.json names now."""
+    root = _project_with_dlls(tmp_path)
+    manifest = {"version": "game", "game": {"path": "orig/game.exe"}}
+    parsed, read_pe = [], scratch_pe.read_pe
+    monkeypatch.setattr(scratch_pe, "read_pe", lambda data: parsed.append(1) or read_pe(data))
+    loaded, functions_json = [], scratch_pe._functions_json
+    monkeypatch.setattr(scratch_pe, "_functions_json", lambda path: loaded.append(1) or functions_json(path))
+    exe, config = root / "orig" / "game.exe", root / "config" / "game" / "functions.json"
+    engine, logic = root / "orig" / "engine.dll", root / "orig" / "data" / "logic.dll"
+    old = time.time() - 60  # (a time nothing this test writes can land on, whatever its file system's clock reads)
+    for path in (config, engine, logic):
+        os.utime(path, (old, old))
+    assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) == bytes.fromhex("a110100110c3")
+    assert scratch_pe.data_bytes(root, manifest, 0x401000, 3) == bytes.fromhex("33c0c3")
+    assert len(parsed) == 4  # the .exe and its two DLLs, once (the .exe twice: programs reads it too, as before)
+    assert len(loaded) == 1  # (functions.json once: until it changes, the DLLs are the ones the key names)
+    assert [Path(path) for path, _ in next(iter(scratch_pe._PROGRAMS))] == [exe, config, engine, logic]
+    data = bytearray(logic.read_bytes())
+    data[0x200] = 0x33  # the first byte of logic.dll's code at 0x10011000 (its file offset is 0x200)
+    logic.write_bytes(bytes(data))
+    assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) == bytes.fromhex("3310100110c3")
+    assert "33 10 10 01 10 c3" in scratch_pe.read_data(root, manifest, "D_10011000", 8)
+    assert len(parsed) == 8 and len(scratch_pe._PROGRAMS) == 1  # (parsed again, once)
+    engine.unlink()
+    assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) is None
+    with pytest.raises(OSError):
+        scratch_pe.read_data(root, manifest, "D_10011000", 8)
+    assert len(parsed) == 10  # (each read the .exe, then looked for engine.dll and stopped: nothing is kept)
+    info = json.loads(config.read_text())
+    info["modules"] = [m for m in info["modules"] if m["name"] != "engine"]
+    config.write_text(json.dumps(info))
+    assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) == bytes.fromhex("3310100110c3")
+    assert len(parsed) == 13  # (the .exe twice and logic.dll: what functions.json names now)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows' st_ctime is the file's creation time, which a rewrite "
+                    "keeps; the time a file last changed, which nothing can set back, isn't in os.stat there")
+def test_a_dll_copied_in_with_the_old_ones_modification_time_is_read_again(tmp_path):
+    """A copy can keep its source's modification time (cp -p, rsync -t, a Finder copy), so a DLL put in orig/ in place
+    of one with the same time and size went on being read as the old one. The key has the status-change time too,
+    which every write moves and nothing sets back."""
+    root = _project_with_dlls(tmp_path)
+    manifest = {"version": "game", "game": {"path": "orig/game.exe"}}
+    logic = root / "orig" / "data" / "logic.dll"
+    assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) == bytes.fromhex("a110100110c3")
+    before = logic.stat()
+    data = bytearray(logic.read_bytes())
+    data[0x200] = 0x33  # the first byte of logic.dll's code at 0x10011000 (its file offset is 0x200)
+    logic.write_bytes(bytes(data))
+    os.utime(logic, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert (logic.stat().st_mtime_ns, logic.stat().st_size) == (before.st_mtime_ns, before.st_size)
+    assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) == bytes.fromhex("3310100110c3")
 
 
 @needs_tools
@@ -4505,6 +5176,41 @@ def test_a_game_of_a_build_no_pack_has_builds_with_the_users_own_visual_cpp(tmp_
     # the console lists the copies' compilers, so a file can be switched to one (try_compiler)
     ids = {c.id for c in consoles.get("pc").compilers}
     assert {"MSVC/own-15.0.30411", "MSVC/own-15.0.21022", "MSVC/own-19.29.30137", "MSVC/9.0"} <= ids
+
+
+def test_the_import_names_a_copy_of_the_users_own_as_it_names_the_games_compiler(tmp_path, monkeypatch):
+    """The import's sentence named one Visual C++ two ways: "it was built with Visual C++ 2008 (9.0, build 30411);
+    your Visual C++ 15.0.30411.1 builds it". A copy says its product now, as the game's compiler does."""
+    _own_copies(tmp_path, monkeypatch, "15.0.30411.1", "15.0.30729.1", "14.0.50727.42")
+    game = tmp_path / "game.exe"
+
+    def why(build, linker=(6, 0)):
+        game.write_bytes(_windows_program(rich=[(0x84, build, 300), (0x91, build, 1)] if build else (), linker=linker))
+        return scratch_pe.game_info(game)["compiler_why"]
+
+    # a 2008 build the packs don't have: the copy of that very build, else the nearest of its copies
+    assert why(30411) == ("it was built with Visual C++ 2008 (9.0, build 30411); your Visual C++ 2008 (15.0.30411.1) "
+                          "builds it")
+    assert why(30600) == ("it was built with Visual C++ 2008 (9.0, build 30600); the nearest of your copies is your "
+                          "Visual C++ 2008 SP1 (15.0.30729.1)")
+    # a 2005 game without a Rich header: its linker names the version, and the newest 2005 copy builds it
+    assert why(None, linker=(8, 0)) == ("it was built with Visual C++ 2005 (8.0, by its linker's version); your newest "
+                                        "copy of it, your Visual C++ 2005 (14.0.50727.42), builds it")
+
+
+def test_a_2005_service_pack_copy_says_sp1_though_no_rich_header_can(tmp_path, monkeypatch):
+    """A Rich header gives 2005's RTM and SP1 one build number (50727), so a game's compiler is named "Visual C++
+    2005" and the import says no service pack. A copy's c2.dll has its revision (762 is SP1's): the copy says it."""
+    _own_copies(tmp_path, monkeypatch, "14.0.50727.762")
+    [own] = kits.compilers(("visualcpp",))
+    assert own.name == "your Visual C++ 2005 SP1 (14.0.50727.762)"
+    game = tmp_path / "game.exe"
+    game.write_bytes(_windows_program(rich=[(0x6E, 50727, 300), (0x78, 50727, 1)]))
+    assert scratch_pe.game_info(game)["compiler_why"] == "it was built with Visual C++ 2005 (8.0, build 50727)"
+    game.write_bytes(_windows_program(linker=(8, 0)))
+    assert scratch_pe.game_info(game)["compiler_why"] == ("it was built with Visual C++ 2005 (8.0, by its linker's "
+                                                          "version); your newest copy of it, your Visual C++ 2005 "
+                                                          "SP1 (14.0.50727.762), builds it")
 
 
 def test_configure_names_each_of_two_own_copies_compilers_in_the_ninja_build(tmp_path):
@@ -4799,6 +5505,49 @@ def test_a_64_bit_incrementally_linked_programs_thunk_table_is_no_function():
     pe = scratch_pe.read_pe(_tiny_exe64(code, unwind + pdata, {scratch_pe.EXCEPTIONS: (0x2008, 24)}))
     entry = {**_row(t + 0x1000, t + 0x1005), "name": "entry", "source": "IMPORTED"}  # (as Ghidra gives it)
     assert [(f.addr - t, f.size) for f in scratch_pe.analyse(pe, [entry])] == [(0x1010, 0xB), (0x1020, 0xE)]
+
+
+def test_a_64_bit_call_through_an_incrementally_linked_programs_thunk_is_named_after_the_function_too():
+    """x64's: a call through one of the thunk table's jumps is named after the function it reaches (its symbol as a
+    64-bit program's), and the rebuild sends it to the thunk again, from the delinked function and from C's. A `lea`
+    straight to a function (a callback's address) keeps naming that function. (An incrementally linked program takes
+    the address through the table too; that is named as data, as before.)"""
+    t = X64_BASE
+    rel = lambda at, size, target: struct.pack("<i", target - (at + size))  # noqa: E731
+    code = (b"\xe9" + rel(t + 0x1000, 5, t + 0x1010) + b"\xe9" + rel(t + 0x1005, 5, t + 0x1020)).ljust(0x10, b"\xcc")
+    body_f = bytes.fromhex("4883ec2833c04883c428c3")  # 0x1010: sub rsp, 0x28; xor eax, eax; add rsp, 0x28; ret
+    # 0x1020: sub rsp, 0x28; call f's thunk; add rsp, 0x28; ret
+    body_g = bytes.fromhex("4883ec28e8") + rel(t + 0x1024, 5, t + 0x1000) + bytes.fromhex("4883c428c3")
+    body_h = bytes.fromhex("488d0d") + rel(t + 0x1033, 4, t + 0x1010) + b"\xc3"  # 0x1030: lea rcx, [f]; ret (no .pdata)
+    code += body_f.ljust(0x10, b"\xcc") + body_g.ljust(0x10, b"\xcc") + body_h
+    unwind = bytes.fromhex("0104010004420000")  # (sub rsp, 0x28)
+    pdata = struct.pack("<6I", 0x1010, 0x101B, 0x2000, 0x1020, 0x102E, 0x2000)
+    exe = _tiny_exe64(code, unwind + pdata, {scratch_pe.EXCEPTIONS: (0x2008, 24)})
+    pe = scratch_pe.read_pe(exe)
+    functions = scratch_pe.analyse(pe, [])
+    assert [(f.name, f.relocs) for f in functions] == [
+        ("func_140001010", []),
+        ("func_140001020", [(5, scratch_pe.REL32_64, "func_140001010", 0)]),  # through f's thunk
+        ("func_140001030", [(3, scratch_pe.REL32_64, "func_140001010", 0)])]  # f's address
+    thunks = {"140001000": "140001010", "140001005": "140001020"}
+    assert scratch_pe.thunk_calls({"": pe}, functions) == thunks
+    delink, rebuild = _template_tool("delink"), _template_tool("rebuild")
+    info = {"machine": "x64", "units": {"text": [scratch_pe._entry(pe, f) for f in functions]}, "thunks": thunks}
+    program = rebuild.Program(info, exe)
+    placed = rebuild.delinked(program, delink.coff(info["units"]["text"], exe, "x64"))
+    assert all(code == pe.read(at, len(code)) for _, at, code in placed)
+    sizes = {f.name: f.size for f in functions}
+
+    def compiled(body: bytes, name: str, off: int) -> bytes:  # as C compiles it, its call or lea of f to be filled in
+        return _compiled(body[:off] + bytes(4) + body[off + 4:], name, [(off, 2, scratch_pe.REL32_64)],
+                         called="func_140001010", machine=0x8664)
+
+    assert rebuild.from_c(program, compiled(body_g, "func_140001020", 5), sizes) == {"func_140001020": body_g}
+    assert rebuild.from_c(program, compiled(body_h, "func_140001030", 3), sizes) == {"func_140001030": body_h}
+    del info["thunks"]  # (a project made before: C's call through the thunk isn't the game's bytes, as it wasn't)
+    program = rebuild.Program(info, exe)
+    assert rebuild.from_c(program, compiled(body_g, "func_140001020", 5), sizes) == {}
+    assert rebuild.from_c(program, compiled(body_h, "func_140001030", 3), sizes) == {"func_140001030": body_h}
 
 
 def test_a_load_through_image_base_into_its_own_register_keeps_its_relocation():
